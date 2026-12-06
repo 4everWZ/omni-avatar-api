@@ -2,15 +2,15 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A self-hosted gateway for MiniCPM-o real-time voice and vision, Qwen3.5 long-context inference, and optional FLUX.2-klein image generation.
+A self-hosted gateway for CPU-engineered full-duplex voice and vision (`omni-duplex` + `Qwen3-TTS` + `faster-whisper` ASR), dual-GPU `TP=2` `Swift-1.5-Qwen3.8-27b-INT4` long-context inference (`vLLM 0.34.0`), and optional FLUX.2-klein image generation (`--target workstation-legacy` retains the single-GPU MiniCPM-o + Qwen3.5-9B stack for rollback).
 
 Applications own their users, conversation memory, agent orchestration and tool execution. This repository provides the inference and media services those applications call.
 
 ## Features
 
-- **Real-time multimodal assistant:** MiniCPM-o Chat Completions and native duplex Realtime with an 8K recent-context window.
-- **Long-context inference:** a separate Qwen3.5 backend with a 262K per-request window, up to four generation sequences under a shared token budget, Responses, incremental SSE, structured output and function-call output. Chat Completions remains available for compatible clients.
-- **Image generation** accepts text prompts and optional reference images. The Klein worker can borrow the LLM GPU for a job or run on a dedicated node.
+- **Real-time multimodal assistant:** CPU `omni-duplex` (`omni-engine` with Silero VAD ONNX, `OMNI_DUPLEX_CAP=4`) orchestrating `omni-asr` (`faster-whisper` `small` `int8`), `llm-engine` (`llm-default`, 262K window), and GPU 1 `Qwen3-TTS-12Hz-0.6B-Base` (`omni-tts`) for Chat Completions, full-duplex Realtime WebSocket, and verified reference-voice speech synthesis (`--target workstation-legacy` preserves MiniCPM-o 8K native duplex).
+- **Long-context inference:** `ukisai/Swift-1.5-Qwen3.8-27b-INT4` (`TP=2` across dual 3090s on `vLLM 0.34.0`, `MTP=3`) with a `262144` per-request context window, up to `8` generation sequences under `LLM_TP2_TOKEN_BUDGET=262144`, `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`, `xgrammar` + gateway `schema_compat` sanitizer, Responses, incremental SSE, structured output, function-call output, and optional LoRA `LLM_EXTRA_MODEL_ALIASES`. Chat Completions remains available for compatible clients.
+- **Image generation** accepts text prompts and optional reference images. The optional Klein 4B worker runs on GPU 0 (`IMAGE_GPU_DEVICE=0`, away from `omni-tts` on GPU 1) with automatic TP=2 KV release / weight offload, or on a dedicated node.
 - **Shared infrastructure:** per-application bearer credentials, independent backend admission, bounded queues, cancellation and caller-owned response continuation.
 - **Pinned deployments:** model revisions and inference images are fixed; model downloads are separate from offline serving.
 
@@ -18,12 +18,14 @@ Applications own their users, conversation memory, agent orchestration and tool 
 
 | Component | Responsibility |
 | --- | --- |
-| Gateway | Public authentication, model aliases, streaming proxies and independent backend admission. |
-| Omni engine | Low-latency voice/vision interaction and recent conversation context. |
-| LLM engine | Long-context text inference for external applications and orchestrators. |
-| Klein image worker (optional) | Generates images from queued jobs and returns PNG results through the gateway. |
+| Gateway | Public authentication, model aliases, schema compatibility, streaming proxies and independent backend admission. |
+| Omni engine (`omni-duplex`) | Pure-CPU full-duplex voice/vision orchestrator (Silero VAD ONNX, `OMNI_DUPLEX_CAP=4`), routing turns to `llm-default`. |
+| LLM engine | `TP=2` `Swift-1.5-Qwen3.8-27b-INT4` (`vLLM 0.34.0`, `MTP=3`, `262144` context, `8` seqs) for external applications and orchestrators. |
+| TTS worker (`omni-tts`) | Zero-shot voice-cloning `Qwen3-TTS-12Hz-0.6B-Base` on GPU 1 (optional `1.7B-Base` or CPU `Genie-TTS`). |
+| ASR worker (`omni-asr`) | Pure-CPU `faster-whisper` (`small` `int8`) offline transcription for `/v1/audio/transcriptions`, speech verification and duplex turns. |
+| Klein image worker (optional) | Generates 1024×1024 PNGs on GPU 0 (draining TP=2 LLM KV/weights as needed) or on a dedicated node. |
 
-The validated workstation layout uses **two RTX 3090s**: Omni runs on one selected device. The text LLM uses the other, which can also serve queued Klein image jobs. AGX Orin profiles provide a separate hardware evaluation path. See [architecture](docs/architecture.md) and [deployment profiles](docs/deployment/workstation.md).
+The validated workstation layout uses **two RTX 3090s**: `llm-engine` spans GPU 0 + GPU 1 (`TP=2`); `omni-tts` sits on GPU 1; `omni-engine` and `omni-asr` run on CPU (0 MiB VRAM); optional Klein images run on GPU 0. `--target workstation-legacy` and AGX Orin profiles provide rollback and edge hardware evaluation paths. See [architecture](docs/architecture.md) and [deployment profiles](docs/deployment/workstation.md).
 
 ## Quick start
 
@@ -35,21 +37,22 @@ From the repository root:
 cp .env.example .env
 ```
 
-Set **different random values** for `OMNI_GATEWAY_TOKEN` and `OMNI_GATEWAY_ADMIN_TOKEN`. Set `OMNI_MODEL_DATA` to storage with enough space for the pinned model snapshots. The [.env example](.env.example) documents the available settings.
+Set **different random values** for `OMNI_GATEWAY_TOKEN`, `OMNI_GATEWAY_ADMIN_TOKEN`, `OMNI_ASR_INTERNAL_TOKEN` and `OMNI_TTS_INTERNAL_TOKEN`. Set `OMNI_MODEL_DATA` to storage with enough space for the pinned model snapshots. The [.env example](.env.example) documents the available settings.
 
 Create the shared application network once, then build, download and start:
 
 ```sh
 docker network create tuber-omni
-python tools/compose.py -- build omni-engine llm-engine omni-gateway
-python tools/compose.py -- --profile assets run --rm model-fetch
+python tools/compose.py -- build llm-engine omni-tts omni-asr omni-engine omni-gateway
 python tools/compose.py -- --profile assets run --rm llm-model-fetch
+python tools/compose.py -- --profile assets run --rm tts-model-fetch
+python tools/compose.py -- --profile assets run --rm vad-model-fetch
 python tools/compose.py -- up -d --wait
 ```
 
-For independent nodes, the Compose entrypoint also supports `--target gateway|omni|llm|images` (select one). Configure private endpoints and device placement in the [workstation guide](docs/deployment/workstation.md).
+For legacy single-GPU rollback use `--target workstation-legacy`; for independent nodes, the Compose entrypoint supports `--target gateway|omni|llm|images` (select one). Configure private endpoints and device placement in the [workstation guide](docs/deployment/workstation.md).
 
-The default stack includes Omni, the text LLM and the gateway. The API listens on **`http://127.0.0.1:8000`**. The browser demo is served at `/`. Remote microphone and screen capture need a trusted browser context.
+The default stack includes `llm-engine` (`TP=2`), `omni-tts`, `omni-asr`, `omni-engine` (CPU duplex) and `omni-gateway`. The API listens on **`http://127.0.0.1:8000`**. The browser demo is served at `/`. Remote microphone and screen capture need a trusted browser context.
 
 The entrypoint anchors `.env`, build contexts and bind mounts to the repository root. Add `--vpn` to publish on `OMNI_GATEWAY_VPN_BIND`, or `--media` for optional MediaMTX transport. Alternative hardware/evaluation stacks use `--target`. See the [workstation guide](docs/deployment/workstation.md) for profile configuration and service updates.
 
@@ -60,9 +63,10 @@ All inference endpoints require an application bearer token. Administrative cred
 | Base/path | Model | Use |
 | --- | --- | --- |
 | `/v1/chat/completions` | `omni-default` | Multimodal Chat, including streamed text. |
-| `/v1/realtime?duplex=1&model=omni-default` | `omni-default` | Native duplex WebSocket. |
-| `/v1/audio/speech` | `omni-default` | Reads supplied text in a reference voice and returns a WAV after transcript verification. |
-| `/llm/v1/responses` | `llm-default` | Long-context text and inline image inference with incremental Responses SSE. |
+| `/v1/realtime?duplex=1&model=omni-default` | `omni-default` | Full-duplex WebSocket (CPU `omni-duplex` by default; native MiniCPM-o on `--target workstation-legacy`). |
+| `/v1/audio/speech` | `omni-default` | Reads supplied text in a reference voice via `omni-tts` (or legacy Omni) and returns a WAV after ASR transcript verification. |
+| `/v1/audio/transcriptions` | `omni-asr` | Offline CPU `faster-whisper` transcription (`multipart/form-data`, `verbose_json`/`json`/`text`) with segment timestamps. |
+| `/llm/v1/responses` | `llm-default` | Long-context text and inline image inference with incremental Responses SSE (`LLM_EXTRA_MODEL_ALIASES` supported). |
 | `/llm/v1/chat/completions` | `llm-default` | Chat-compatible clients. |
 | `/v1/images/jobs` | Klein 4B | Optional queued image generation with reference images. |
 | `/healthz`, `/llm/healthz` | — | Authenticated backend identity, readiness and admission. |
@@ -94,9 +98,12 @@ The service implements the pinned engine's HTTP/SSE Responses subset. Function t
 
 ```text
 services/                 Independently built service boundaries
-  gateway/                Authentication and inference/media proxies
-  llm/                    Long-context text engine and vLLM patches
-  inference/              Launchers, model configs, pinned patches and images
+  gateway/                Authentication, schema_compat, and inference/media proxies
+  llm/                    Long-context TP=2/TP=1 text engine and vLLM patches
+  omni/                   CPU engineered full-duplex orchestrator (Silero VAD + workers)
+  tts/                    Zero-shot voice-cloning Qwen3-TTS / Genie-TTS worker
+  asr/                    CPU faster-whisper offline transcription worker
+  inference/              Legacy MiniCPM-o / Orin launchers, configs, patches and images
   images/                 Klein image generation worker
 deploy/                   Compose layers and optional media configuration
 tools/                    Deployment, qualification and diagnostic entrypoints
@@ -111,11 +118,11 @@ evaluations/              Shared fixtures and retained real-device evidence
 
 See [development](docs/development.md) for dependency-isolated tests and local service entrypoints, and [tools](tools/README.md) for real-device qualification commands.
 
-On the dual RTX 3090 workstation, Qwen produced 85.87 output tokens/s for one request and 321.43 tokens/s combined across four in a short benchmark. MiniCPM-o answered a spoken question, and Qwen resumed a Responses conversation after Klein generated a 1024×1024 image. [Workstation measurements](docs/deployment/workstation.md#当前纯推理部署)
+On the dual RTX 3090 workstation, the locked **B1** `TP=2` `Swift-1.5-Qwen3.8-27b-INT4` (`MTP=3`, `262144` context) configuration produced **76.31 tok/s** (single-stream Chinese), **123.01 tok/s** (single-stream code), and **191.27 tok/s** combined across four concurrent streams while `Qwen3-TTS-12Hz-0.6B-Base` remained resident on GPU 1. [Workstation measurements](docs/deployment/workstation.md#swift-15-tp2-工作站实测-ab-门禁2026-11-29)
 
-Omni Chat and LLM Chat/Responses default to CoT, with upstream thinking-budget defaults. Native duplex retains the official model policy. Realtime defaults to `basic` (8000/6000); applications can override window policy at session creation and text reasoning budgets per request. See the [API](docs/api.md#cot-默认与调用方预算).
+Omni Chat and LLM Chat/Responses default to CoT (`enable_thinking=true`); for `/llm`, the gateway injects `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384` when `thinking_token_budget` is omitted. CPU `omni-engine` explicitly sets `enable_thinking=false` on voice duplex LLM turns to minimize first-token latency and routes to `llm-default` (`262144` context); on `--target workstation-legacy`, MiniCPM-o Realtime defaults to `basic` (8000/6000). Applications can override window policy (legacy) at session creation and text reasoning budgets per request. See the [API](docs/api.md#cot-默认与调用方预算).
 
-The 256-token fixture measures total generation throughput and can spend its budget on reasoning. Separate checks cover completed CoT answers, budgets, JSON Schema and tool continuation. See the [workstation guide](docs/deployment/workstation.md#四路并发与计算预算) for formulas, raw records and validation coverage. The [acceptance plan](docs/plans/workstation-acceptance.md) tracks full 262K quality, sustained load and physical speaker/microphone playback.
+The 256-token fixture measures total generation throughput and can spend its budget on reasoning. Separate checks cover completed CoT answers, budgets, JSON Schema (`xgrammar` + `schema_compat`) and tool continuation. See the [workstation guide](docs/deployment/workstation.md#并发与计算预算新默认-vs-legacy-基线) for concurrency budgets, A/B gate records and legacy baseline comparisons. The [acceptance plan](docs/plans/workstation-acceptance.md) tracks full 262K quality, sustained load and physical speaker/microphone playback.
 
 ## Documentation
 

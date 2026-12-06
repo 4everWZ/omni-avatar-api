@@ -6,7 +6,7 @@ The repository provides shared inference services. Applications own user identit
 flowchart LR
     Client[Applications and external orchestrators] --> Gateway[Authenticated gateway]
     Gateway --> Omni[CPU duplex omni-engine]
-    Gateway --> LLM[TP=2 Qwen3.8-27B text and image]
+    Gateway --> LLM[TP=2 Swift-1.5-Qwen3.8-27B text and image]
     Gateway --> ASR[CPU faster-whisper ASR]
     Gateway --> TTS[GPU 1 Qwen3-TTS worker]
     Gateway --> Images[Optional GPU 0 Klein worker]
@@ -34,7 +34,10 @@ Gateway exposes an importable `app.py` factory and a `__main__.py` process entry
 
 ## Deployment and state
 
-### 工作站 GPU 镜像与依赖收敛
+### 工作站 GPU 镜像与依赖收敛（历史 2026-11-18 `v0.32.0` 拆分基线）
+
+> [!NOTE]
+> 以下 2026-11-18 实测基线记录的是 `v0.32.0` 单卡拆分与 `--target workstation-legacy`（`omni-api-engine:0.32.0-workstation` / `omni-api-llm:0.32.0` / `omni-api-images:klein4b`）的镜像与依赖收敛分析。当前默认 `--target workstation` 主线已升级为独立的四组服务镜像：`omni-api-llm:0.34.0`（`vllm/vllm-openai:v0.34.0`）、`omni-api-tts:qwen3-0.6b`（`pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime`）、`omni-api-asr:small-int8`（`python:3.12-slim`）和纯 CPU `omni-api-duplex:1.0`（`python:3.12-slim-bookworm`）。
 
 Omni、LLM 与 Klein 各自生成可独立发布的服务镜像。工作站 linux/amd64 的 LLM 使用固定 vLLM OpenAI 基座，另两项使用固定 vLLM-Omni 基座。逐层比较 registry manifest，文本基座的 **39 个有序层是 Omni 基座 45 层的完整前缀**。共享部分压缩大小为 9,205,725,001 B，Omni 增量为 749,244,900 B。同一平台和 Docker 内容存储可复用这些块；单独部署 LLM 也可省去 Omni 增量。模型卷、编译缓存及跨机器的独立镜像存储另计。固定摘要见 [LLM Dockerfile](../services/llm/Dockerfile) 和 [工作站清单](../deploy/compose/workstation.yml)。
 
@@ -57,7 +60,7 @@ Omni、LLM 与 Klein 各自生成可独立发布的服务镜像。工作站 linu
 `deploy/compose/` contains the base stack and composable hardware/service layers. `tools/compose.py` selects supported combinations and passes an explicit repository project directory and environment file to Docker Compose. The Compose project remains `tuber-omni-infra`, preserving existing named volumes.
 
 The default `--target workstation` profile implements the Personal-Agent-First Dual-3090 layout:
-- `llm-engine` (`RedHatAI/Qwen3.8-27B-INT4@71dface38d4cbfa34121f1d446d4a0fa1025f13c` on `vllm/vllm-openai:v0.34.0`) spans GPU 0 and GPU 1 (`TP=2`, `gpu_memory_utilization=0.80`).
+- `llm-engine` (`ukisai/Swift-1.5-Qwen3.8-27b-INT4@81a28ee75eb1cd469f209813a368a79a7e3db3bc` on `vllm/vllm-openai:v0.34.0`, image `omni-api-llm:0.34.0`; rollback base `RedHatAI/Qwen3.8-27B-INT4@71dface38d4cbfa34121f1d446d4a0fa1025f13c`) spans GPU 0 and GPU 1 (`TP=2`, `gpu_memory_utilization=0.80`, `MTP=3`, `262144` context, `8` seqs).
 - `omni-tts` (`Qwen/Qwen3-TTS-12Hz-0.6B-Base@5d83992436eae1d760afd27aff78a71d676296fc`) resides on GPU 1 (`TTS_GPU_DEVICE=1`), or runs CPU-only via `TTS_BACKEND=genie`.
 - `omni-engine` (`omni-api-duplex:1.0`, Silero VAD ONNX `@e71cae966052b992a7eca6b17738916ce0eca4ec`) and `omni-asr` (`faster-whisper` `small` `int8`) run on CPU (0 MiB VRAM).
 - Optional `--images` places Klein 4B on GPU 0 (`IMAGE_GPU_DEVICE=0`, away from `omni-tts` on GPU 1) and coordinates TP=2 KV release / weight offload via `gpu-switch`.

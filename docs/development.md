@@ -18,8 +18,12 @@ Run lightweight contract checks with fixture engines:
 
 ```sh
 uv run --no-project --with-requirements services/gateway/requirements.txt python -B -m unittest discover -s services/gateway/tests -v
+uv run --no-project --with-requirements services/gateway/requirements.txt python -B -m unittest services.gateway.tests.test_schema_compat -v
+uv run --no-project --with-requirements services/omni/requirements.txt python -B -m unittest discover -s services/omni/tests -v
+uv run --no-project --with-requirements services/omni/requirements.txt python -B -m unittest discover -s services/tts/tests -v
+uv run --no-project --with-requirements services/gateway/requirements.txt python -B -m unittest discover -s services/asr/tests -v
 uv run --no-project --with-requirements services/gateway/requirements.txt python -B -m unittest discover -s tests/integration -v
-python -B -m unittest services.inference.tests.test_model services.inference.tests.test_chat_validation services.llm.tests.test_llm_admission services.llm.tests.test_reasoning_budget services.inference.tests.test_reasoning_budget services.inference.tests.test_patch_minicpmo_awq_stages tests.tooling.test_compose -v
+python -B -m unittest services.inference.tests.test_model services.inference.tests.test_chat_validation services.llm.tests.test_llm_admission services.llm.tests.test_llm_gpu_control services.llm.tests.test_reasoning_budget services.inference.tests.test_reasoning_budget services.inference.tests.test_patch_minicpmo_awq_stages tests.tooling.test_compose -v
 ```
 
 INT4 layout/reference tests additionally need PyTorch. Run them in the pinned inference environment:
@@ -35,7 +39,7 @@ docker run --rm --entrypoint python3 -v "$PWD:/work:ro" -w /work \
 ```sh
 python tools/compose.py --dry-run --vpn -- config --quiet
 python tools/compose.py --vpn -- config --quiet
-python tools/compose.py -- build omni-engine llm-engine omni-gateway
+python tools/compose.py -- build llm-engine omni-tts omni-asr omni-engine omni-gateway
 ```
 
 `--dry-run` prints the wrapper's selected paths and options. Real configuration checks need an environment file; use `--env-file <path>` for fixtures or alternate installations. The wrapper resolves an explicitly supplied relative environment path from the caller's working directory, then invokes Docker from the repository root.

@@ -15,27 +15,29 @@
 | `POST /v1/chat/prompt_tokens` | 文本按同一聊天模板计量，供需要精确上下文预算的客户端使用。 |
 | `GET /v1/realtime?duplex=1` | Realtime WebSocket。以 `session.created` 报告的能力确定输入模态、切片、字幕、打断、恢复和播放确认。 |
 
-Omni 的边界夹具显式关闭 CoT，已验证 20 条消息、7,928 个输入 tokens 的多轮历史检索；超限输入返回 400，调用方可先计量再选择保留的历史与记忆。计量接口允许计算超出窗口的文本，用于压缩预算。[8K 边界证据](../evaluations/results/omni-8k-multi-turn-workstation.json)。
+当前主线工作站下，CPU `omni-engine` 将上下文窗口对齐为 `LLM_TP2_MAX_MODEL_LEN`（默认 `262144`，通过 `OMNI_DUPLEX_LLM_MODEL=llm-default` 路由）；在旧版单卡回滚目标（`--target workstation-legacy`，MiniCPM-o 8192）下，Omni 边界夹具显式关闭 CoT，已验证 20 条消息、7,928 个输入 tokens 的多轮历史检索；超限输入返回 400，调用方可先计量再选择保留的历史与记忆。计量接口允许计算超出窗口的文本，用于压缩预算。[8K 边界证据](../evaluations/results/omni-8k-multi-turn-workstation.json)。
 
-Bearer 鉴权、排队、取消、超时和管理接口由[网关规范](../services/gateway/README.md)维护。原生双工能力由会话握手协商。
+Bearer 鉴权、排队、取消、超时和管理接口由[网关规范](../services/gateway/README.md)维护。双工能力由会话握手协商。
 
-双卡工作站默认共享两个 Omni 槽位，Chat 和 Realtime 每次各使用一个。两路可任意组合。第三路按 FIFO 等待，超时或满队列返回 `429` 和 `Retry-After`。活动槽位由 `/api/mode` 报告，Chat 与 Realtime 分别计数。
+默认双卡工作站（`deploy/compose/omni-duplex.yml`）通过 `OMNI_DUPLEX_CAP=4` 共享四个 Omni 槽位，Chat 和 Realtime 每次各使用一个，四路可任意组合；回滚目标 `--target workstation-legacy` 默认共享两个槽位（`OMNI_WORKSTATION_CAP=2`）。超出槽位按 FIFO 等待，超时或满队列返回 `429` 和 `Retry-After`。活动槽位由 `/api/mode` 报告，Chat 与 Realtime 分别计数。
 
 ## 参考音色朗读
 
-MiniCPM-o 朗读适配器把同一份参考录音放入系统消息的音频上下文，并作为 Code2Wav 的参考波形。Thinker 接收带音频的上下文，Talker 接收 Thinker 的台词隐状态。准入按实际含音频的模板计量。客户端仍然只需上传一份参考。
+默认工作站启用 `omni-tts`（GPU 1 `Qwen/Qwen3-TTS-12Hz-0.6B-Base`）与 CPU `omni-asr`（`faster-whisper`）：网关持有 1 个普通 `chat` 准入槽位，先向 `omni-tts` 的 `/v1/tts/synthesize` 提交 `text` 与内联 `reference_audio_base64` 合成 24 kHz 单声道 PCM16 WAV，校验波形后直接提交给 `omni-asr` 的 `/transcribe` 做盲转写核对。核对允许句读与排版差异；对超过 4 个词元的长句额外允许少量同音漂移（长度比 `0.60–1.40` 且 `SequenceMatcher` 相似度 `>= 0.65`），短句严格要求词元完全一致。
+
+在 `--target workstation-legacy`（未配置 `OMNI_TTS_WORKER_URL`）下，回退到 MiniCPM-o 朗读适配器：把同一份参考录音放入系统消息的音频上下文并作为 Code2Wav 的参考波形，两次分别获取并释放普通 Chat 槽位完成合成与同一引擎盲转写。
 
 需要 `voice` 参数的 Speech SDK 可传 `voice="reference"`，并通过 JSON 扩展字段 `reference_audio` 提供真实参考。每次请求均须带参考音频。
 
 `input` 为指定台词（1 至 4096 字符），`model` 使用 Omni 模型别名，`reference_audio` 为含 `format: "wav"` 和 Base64 `data` 的对象。`response_format` 可省略或填 `wav`。参考材料接受单／双声道 PCM WAV，上限 8 MB、90 秒。参考须由调用方按角色授权选定并上传。URL、文件路径和调用方传入的引擎参数返回 400。
 
-网关用同一 Omni 引擎合成，再单独提交生成音频作盲转写。两次调用分别获取并释放普通 Chat 槽位，共用该请求时限。收到完整输出且转写字词相符后，响应返回 `audio/wav`，`X-Omni-Transcript` 为实际转写的 UTF-8 Base64。核对允许句读和排版差异，保留拉丁词边界、数字和词序。音频无效、增漏词或转写未能核实原句返回 422。满队列返回 429 及 `Retry-After`，超过推理期限返回 504。
+收到完整输出且转写字词相符后，响应返回 `audio/wav`，`X-Omni-Transcript` 为实际转写的 UTF-8 Base64。音频无效、增漏词或转写未能核实原句返回 422。满队列返回 429 及 `Retry-After`，超过推理期限返回 504，worker 不可达返回 502。
 
 ## CoT 默认与调用方预算
 
-Omni Chat、后台 LLM Chat／Responses 默认 `chat_template_kwargs.enable_thinking=true`。网关在模板计量与推理前应用相同默认值，保留调用方显式覆盖。模型按问题选择直接回答或先生成思考段。
+Omni Chat、后台 LLM Chat／Responses 默认 `chat_template_kwargs.enable_thinking=true`。网关在模板计量与推理前应用相同默认值，保留调用方显式覆盖；对于后台 LLM（`/llm`），当 `enable_thinking=true` 且调用方未显式传入 `thinking_token_budget` 时，网关自动注入 `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`（由 `vLLM 0.34.0` 原生预算采样控制，防止长上下文思考耗尽输出空间；未配置该环境变量时回落为 `None`）。纯 CPU `omni-engine` 在执行实时语音双工的 LLM 轮次时会自动显式设置 `enable_thinking=false` 与 `reasoning: {"effort": "none"}`，以压低语音首字延迟；LLM 结构化 JSON Schema 输出同时经过网关 `schema_compat`（为 `vLLM xgrammar` 移除不兼容的 `multipleOf`/`uniqueItems` 及与 `pattern`/`format` 共存的字符串 `minLength`/`maxLength`）。
 
-`thinking_token_budget` 默认采用固定上游的 `None`，思考长度、effort 和采样参数沿用模型／部署默认。Omni Chat 总生成默认值跟随固定官方部署配置，为 2048，LLM 使用其上游默认，均受各自上下文与准入预算约束。[固定版官方部署](https://github.com/vllm-project/vllm-omni/blob/v0.32.0/vllm_omni/deploy/minicpmo_4_5.yaml)。调用方应显式设置合适的总输出上限，以便短请求共享预算并发；思考与正文都占用这份输出额度。
+在 `--target workstation-legacy` 下，MiniCPM-o Chat 沿用固定官方配置，总生成默认值为 2048，未设置 `LLM_DEFAULT_THINKING_TOKEN_BUDGET` 时保持上游 `thinking_token_budget=None`。[固定版官方部署](https://github.com/vllm-project/vllm-omni/blob/v0.32.0/vllm_omni/deploy/minicpmo_4_5.yaml)。调用方应显式设置合适的总输出上限，以便短请求共享预算并发；思考与正文都占用这份输出额度。
 
 | 字段 | 外部用法 |
 | --- | --- |
@@ -48,7 +50,7 @@ Omni Chat、后台 LLM Chat／Responses 默认 `chat_template_kwargs.enable_thin
 
 例如调用方可提交 `{"model":"llm-default","input":"计算 37×48","stream":true,"max_output_tokens":1024,"thinking_token_budget":256}`；该值作为单次请求的显式预算生效。SDK 通过 `extra_body` 发送本地扩展字段。思考预算按模型标记阶段计量；正文解释的总长度与格式分别由总输出额度和结构化约束控制。保留的 Responses 历史、工具结果与思考／正文共同使用模型上下文与准入预算。
 
-原生 Realtime 双工使用模型官方监听／说话策略及语音分块预算。上述 CoT 开关与思考 token 预算适用于 Chat／Responses。
+CPU `omni-duplex` 实时双工使用 Silero VAD 与 `enable_thinking=false` 低延迟策略；`--target workstation-legacy` 原生 MiniCPM-o 双工使用模型官方监听／说话策略及语音分块预算。上述 CoT 开关与思考 token 预算适用于 Chat／Responses。
 
 ## 私聊中转认号主选定的一句话
 
@@ -70,6 +72,12 @@ Omni Chat、后台 LLM Chat／Responses 默认 `chat_template_kwargs.enable_thin
 完成事件另含小写十六进制 `receipt`。业务服务使用签票的普通应用凭据作为 HMAC-SHA256 密钥，验证 UTF-8 JSON 数组 `["omni.mic.v1", sha256_hex(ticket), capture_id, samples, transcript]`（紧凑序列化，保留非 ASCII 字符）。业务端应同时核对票据签发时绑定的号主与角色。界面可以让号主修订文字；保存时保留经核实的机器原文，并单独记录号主最终确认的文字。密钥仅在服务端使用。
 
 ## Omni 实时历史窗口
+
+当前默认 `--target workstation`（`omni-duplex 1.0`）采用纯 CPU 工程全双工编排（Silero VAD ONNX + `omni-asr` + `llm-engine` + `omni-tts`，`OMNI_DUPLEX_CAP=4`），不再受限于 MiniCPM-o / Code2Wav 的 8K 窗口或 2 槽位：
+
+- 语音轮次通过 `OMNI_DUPLEX_LLM_MODEL`（默认 `llm-default`）调用 `262144` 上下文的 `llm-engine`（显式关闭 CoT 以降低首字延迟）；会话内按有序条目维护对话历史以稳定 `Qwen3.8-27B` 前缀缓存，支持 `epoch` 打断隔离、`playback.ack` 按已播毫秒截断未播正文以及 `session.update` 的 `extra_body`（如 `auto_response`、`duplex_initial_user_text`），不执行 8K `basic`/`context` token 水位驱逐。
+
+以下窗口配置仅适用于回滚目标 `--target workstation-legacy`（`vLLM-Omni 0.32.0` 上的 MiniCPM-o 8K 原生双工，2 槽位）：
 
 默认沿用固定 vLLM-Omni 0.32 的 `basic`：高水位 8000、低水位 6000。省略窗口字段即采用这个官方服务默认值。Chat 总窗口为 8192 tokens，Realtime 滑动策略在该模型容量内管理历史保留。
 

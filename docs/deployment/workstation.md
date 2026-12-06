@@ -165,7 +165,7 @@ LLM 固定为 `axteam/Qwen3.5-9B-AWQ-4bit@5577b5b71e6f06b9f6a1f3743ef6ba6dc4ecd2
 设置 `OMNI_IMAGE_PRELOAD_CPU=1` 时，Klein 在启动期间加载 CPU 权重、预热文本编码器，完成后才监听 HTTP。首个实际作业仍按调用方的提示编码，并在取得 GPU 租约后上传权重。该选项也适用于独立图像节点。默认值 0 将 CPU 初始化推迟到首个作业。
 
 ```sh
-python tools/compose.py -- build omni-engine llm-engine
+python tools/compose.py -- build llm-engine omni-tts omni-asr omni-engine
 python tools/compose.py --images -- build omni-gateway omni-images
 python tools/compose.py --images -- --profile assets run --rm -u "$(id -u):$(id -g)" image-model-fetch
 python tools/compose.py --images --vpn -- up -d --wait

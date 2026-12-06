@@ -2,15 +2,15 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-一个自托管网关提供 MiniCPM-o 实时语音与视觉交互、Qwen3.5 长上下文推理，以及可选的 FLUX.2-klein 生图。
+一个自托管网关提供纯 CPU 全双工实时语音与视觉交互（`omni-duplex` + `Qwen3-TTS` + `faster-whisper` ASR）、双卡 `TP=2` `Swift-1.5-Qwen3.8-27b-INT4` 长上下文推理（`vLLM 0.34.0`），以及可选的 FLUX.2-klein 生图（`--target workstation-legacy` 保留单卡 MiniCPM-o + Qwen3.5-9B 回滚栈）。
 
 调用应用负责用户、会话记忆、Agent 编排和工具执行；本仓库提供供这些应用调用的推理与媒体服务。
 
 ## 功能
 
-- **实时多模态助手**：MiniCPM-o Chat Completions 与原生双工 Realtime，使用约 8K 的近期上下文窗口。
-- **长上下文推理**：独立 Qwen3.5 后端，保留单请求 262K 窗口，以共享 token 预算控制最多 4 个生成序列，支持 Responses、增量 SSE、结构化回复和函数调用输出，并保留 Chat Completions 兼容入口。
-- **生图**支持文本提示和可选参考图。Klein 可在作业期间借用 LLM 的 GPU，也可部署在独立节点。
+- **实时多模态助手**：纯 CPU `omni-duplex`（`omni-engine` + Silero VAD ONNX，`OMNI_DUPLEX_CAP=4`）串联 `omni-asr`（`faster-whisper` `small` `int8`）、`llm-engine`（`llm-default`，262K 窗口）与 GPU 1 `Qwen3-TTS-12Hz-0.6B-Base`（`omni-tts`），提供 Chat Completions、全双工 Realtime WebSocket 与经 ASR 核对的参考音色朗读（`--target workstation-legacy` 保留 MiniCPM-o 8K 原生双工）。
+- **长上下文推理**：`ukisai/Swift-1.5-Qwen3.8-27b-INT4`（双 3090 `TP=2`、`vLLM 0.34.0`、`MTP=3`），保留单请求 `262144` 窗口，在 `LLM_TP2_TOKEN_BUDGET=262144` 下支持最多 `8` 个并发生成序列、`LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`、`xgrammar` + 网关 `schema_compat` 兼容清理、Responses、增量 SSE、结构化回复、函数调用输出与可选 LoRA `LLM_EXTRA_MODEL_ALIASES`，并保留 Chat Completions 兼容入口。
+- **生图**支持文本提示和可选参考图。可选 Klein 4B 默认部署在 GPU 0（`IMAGE_GPU_DEVICE=0`，避开 GPU 1 的 `omni-tts`）并在作业期间自动释放 TP=2 KV 或休眠卸载权重，也可部署在独立节点。
 - **共享基础服务**：应用独立 Bearer 凭据、后端独立准入、有界队列、取消以及按调用方归属隔离的响应续接。
 - **固定部署版本**：锁定模型快照和推理镜像，将资产下载与离线服务分开。
 
@@ -18,12 +18,14 @@
 
 | 组件 | 职责 |
 | --- | --- |
-| Gateway | 对外鉴权、模型别名、流式代理和后端独立准入。 |
-| Omni 引擎 | 低延迟语音／视觉交互和近期会话上下文。 |
-| LLM 引擎 | 为应用和外部编排器提供长上下文文本推理。 |
-| Klein 图像服务（可选） | 执行队列中的生图任务，通过网关返回 PNG。 |
+| Gateway | 对外鉴权、模型别名、Schema 兼容清理、流式代理和后端独立准入。 |
+| Omni 引擎（`omni-duplex`） | 纯 CPU 全双工语音／视觉编排器（Silero VAD ONNX，`OMNI_DUPLEX_CAP=4`），将对话轮次路由至 `llm-default`。 |
+| LLM 引擎 | `TP=2` `Swift-1.5-Qwen3.8-27b-INT4`（`vLLM 0.34.0`、`MTP=3`、`262144` 上下文、`8` 并发）长上下文文本与视觉推理。 |
+| TTS 服务（`omni-tts`） | GPU 1 常驻零样本声音克隆 `Qwen3-TTS-12Hz-0.6B-Base`（可选 `1.7B-Base` 或 CPU `Genie-TTS`）。 |
+| ASR 服务（`omni-asr`） | 纯 CPU `faster-whisper`（`small` `int8`）离线转写，服务 `/v1/audio/transcriptions`、朗读核对与双工转写。 |
+| Klein 图像服务（可选） | 在 GPU 0 执行 1024×1024 生图任务（按需协调 TP=2 释放 KV/休眠），或部署于独立节点。 |
 
-已验证的工作站布局使用**双 RTX 3090**：Omni 使用一张卡，文本 LLM 使用另一张卡，也可按需让给 Klein 生图。AGX Orin 配置提供独立硬件评估路径。详见[架构](docs/architecture.md)与[部署配置](docs/deployment/workstation.md)。
+已验证的工作站布局使用**双 RTX 3090**：`llm-engine` 横跨 GPU 0 + GPU 1（`TP=2`），`omni-tts` 常驻 GPU 1，`omni-engine` 与 `omni-asr` 纯 CPU 运行（零显存占用），可选 Klein 生图部署在 GPU 0。`--target workstation-legacy` 与 AGX Orin 配置分别提供回滚与边缘硬件评估路径。详见[架构](docs/architecture.md)与[部署配置](docs/deployment/workstation.md)。
 
 ## 快速开始
 
@@ -35,21 +37,22 @@
 cp .env.example .env
 ```
 
-为 `OMNI_GATEWAY_TOKEN` 和 `OMNI_GATEWAY_ADMIN_TOKEN` 设置**独立的随机值**。将 `OMNI_MODEL_DATA` 指向有足够空间存放模型快照的目录。可用配置见 [.env 示例](.env.example)。
+为 `OMNI_GATEWAY_TOKEN`、`OMNI_GATEWAY_ADMIN_TOKEN`、`OMNI_ASR_INTERNAL_TOKEN` 和 `OMNI_TTS_INTERNAL_TOKEN` 设置**各自独立的随机值**。将 `OMNI_MODEL_DATA` 指向有足够空间存放模型快照的目录。可用配置见 [.env 示例](.env.example)。
 
 首次部署创建共享应用网络，然后构建、下载资产并启动：
 
 ```sh
 docker network create tuber-omni
-python tools/compose.py -- build omni-engine llm-engine omni-gateway
-python tools/compose.py -- --profile assets run --rm model-fetch
+python tools/compose.py -- build llm-engine omni-tts omni-asr omni-engine omni-gateway
 python tools/compose.py -- --profile assets run --rm llm-model-fetch
+python tools/compose.py -- --profile assets run --rm tts-model-fetch
+python tools/compose.py -- --profile assets run --rm vad-model-fetch
 python tools/compose.py -- up -d --wait
 ```
 
-独立节点可用 `--target` 选择 gateway、omni、llm 或 images。私有端点与设备选择见[工作站指南](docs/deployment/workstation.md)。
+回退旧版单卡栈可用 `--target workstation-legacy`；独立节点可用 `--target` 选择 gateway、omni、llm 或 images。私有端点与设备选择见[工作站指南](docs/deployment/workstation.md)。
 
-默认组合包含 Omni、文本 LLM 和网关。API 默认监听 **`http://127.0.0.1:8000`**，浏览器示例位于 `/`。远程麦克风和屏幕采集需要可信的浏览器上下文。
+默认组合包含 `llm-engine`（`TP=2`）、`omni-tts`、`omni-asr`、`omni-engine`（CPU 双工）和 `omni-gateway`。API 默认监听 **`http://127.0.0.1:8000`**，浏览器示例位于 `/`。远程麦克风和屏幕采集需要可信的浏览器上下文。
 
 统一入口以仓库根目录解析 `.env`、构建上下文和绑定目录。添加 `--vpn` 可发布到 `OMNI_GATEWAY_VPN_BIND`，添加 `--media` 可启用 MediaMTX。其他硬件／评估配置使用 `--target` 选择。配置与服务更新方式见[工作站指南](docs/deployment/workstation.md)。
 
@@ -60,9 +63,10 @@ python tools/compose.py -- up -d --wait
 | 入口 | 模型 | 用途 |
 | --- | --- | --- |
 | `/v1/chat/completions` | `omni-default` | 多模态 Chat，支持流式文本。 |
-| `/v1/realtime?duplex=1&model=omni-default` | `omni-default` | 原生双工 WebSocket。 |
-| `/v1/audio/speech` | `omni-default` | 以参考录音的音色朗读指定台词，转写核对通过后返回 WAV。 |
-| `/llm/v1/responses` | `llm-default` | 长上下文文本与内嵌图像推理，支持 Responses 增量 SSE。 |
+| `/v1/realtime?duplex=1&model=omni-default` | `omni-default` | 全双工 WebSocket（默认 CPU `omni-duplex`；`--target workstation-legacy` 下为原生 MiniCPM-o 双工）。 |
+| `/v1/audio/speech` | `omni-default` | 经 `omni-tts`（或旧版 Omni）以参考录音音色朗读指定台词，ASR 转写核对通过后返回 WAV。 |
+| `/v1/audio/transcriptions` | `omni-asr` | CPU `faster-whisper` 离线转写（`multipart/form-data`，`verbose_json`/`json`/`text`）与分段时间戳。 |
+| `/llm/v1/responses` | `llm-default` | 长上下文文本与内嵌图像推理，支持 Responses 增量 SSE（支持 `LLM_EXTRA_MODEL_ALIASES`）。 |
 | `/llm/v1/chat/completions` | `llm-default` | 兼容 Chat 的客户端。 |
 | `/v1/images/jobs` | Klein 4B | 可选生图队列，支持参考图。 |
 | `/healthz`、`/llm/healthz` | — | 需要鉴权的后端身份、就绪与准入查询。 |
@@ -94,9 +98,12 @@ with client.responses.stream(
 
 ```text
 services/                 独立构建的服务边界
-  gateway/                鉴权与推理／媒体代理
-  llm/                    长上下文文本引擎及 vLLM 补丁
-  inference/              启动器、模型配置、固定补丁与镜像
+  gateway/                鉴权、`schema_compat` 与推理／媒体代理
+  llm/                    长上下文 TP=2/TP=1 文本引擎及 vLLM 补丁
+  omni/                   纯 CPU 全双工编排器（Silero VAD + worker 协调）
+  tts/                    零样本声音克隆 Qwen3-TTS / Genie-TTS 服务
+  asr/                    纯 CPU faster-whisper 离线转写服务
+  inference/              遗留 MiniCPM-o / Orin 启动器、模型配置、固定补丁与镜像
   images/                 Klein 图像生成服务
 deploy/                   Compose 层与可选媒体配置
 tools/                    部署、验收与诊断入口
@@ -111,11 +118,11 @@ evaluations/              共享测试输入和保留的实机证据
 
 [开发指南](docs/development.md)说明依赖隔离的测试方式与本地服务入口；[工具说明](tools/README.md)提供实机验收命令。
 
-在双 RTX 3090 工作站的一轮短测中，Qwen 单路输出为 85.87 tokens/s，四路合计为 321.43 tokens/s。MiniCPM-o 通过原生双工回答了语音问题，Klein 完成一张 1024×1024 图片后，Qwen 成功续接原对话。[工作站实测](docs/deployment/workstation.md#当前纯推理部署)
+在双 RTX 3090 工作站上，锁定配置 **B1**（`TP=2` `Swift-1.5-Qwen3.8-27b-INT4`、`MTP=3`、`262144` 上下文、`Qwen3-TTS-12Hz-0.6B-Base` 常驻 GPU 1）实测单路中文 **76.31 tok/s**、单路代码 **123.01 tok/s**、4 路合计 **191.27 tok/s**。[工作站实测](docs/deployment/workstation.md#swift-15-tp2-工作站实测-ab-门禁2026-11-29)
 
-当前 Omni Chat 和后台 Chat／Responses 默认开启 CoT，思考预算沿用上游默认；原生双工保留官方模型策略。实时窗口默认 `basic`（8000／6000），外部应用可在创建会话时调整窗口与文本推理预算，见 [API](docs/api.md#cot-默认与调用方预算)。
+当前 Omni Chat 和后台 Chat／Responses 默认开启 CoT（`enable_thinking=true`）；后台 `/llm` 在未显式指定 `thinking_token_budget` 时默认注入 `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`。纯 CPU `omni-engine` 在全双工语音对话中显式设置 `enable_thinking=false` 以压低首字延迟并路由至 `llm-default`（262K 窗口）；回滚目标 `--target workstation-legacy` 保留 MiniCPM-o 的 `basic`（8000／6000）实时窗口。外部应用可在请求中调整文本推理预算（或按需在 legacy 下创建会话时调整窗口），见 [API](docs/api.md#cot-默认与调用方预算)。
 
-256-token 夹具覆盖思考＋正文总生成吞吐，额度可用于思考阶段；完整 CoT 答案、预算、JSON Schema 和工具续接由独立功能夹具验证。计算方式、原始数据和验证范围见[工作站指南](docs/deployment/workstation.md#四路并发与计算预算)。完整 262K 质量、持续负载与实物播放由[后续验收计划](docs/plans/workstation-acceptance.md)跟进。
+256-token 夹具覆盖思考＋正文总生成吞吐，额度可用于思考阶段；完整 CoT 答案、预算、JSON Schema（`xgrammar` + `schema_compat`）和工具续接由独立功能夹具验证。并发预算、A/B 实测记录与旧版基线见[工作站指南](docs/deployment/workstation.md#并发与计算预算新默认-vs-legacy-基线)。完整 262K 质量、持续负载与实物播放由[后续验收计划](docs/plans/workstation-acceptance.md)跟进。
 
 ## 文档
 
