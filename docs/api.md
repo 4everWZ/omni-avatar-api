@@ -2,7 +2,7 @@
 
 调用方从配置取得 API 地址和服务凭据。推理服务负责模型版本、原生双工会话和推理资源。业务身份、任务、记忆、外部工具授权及动作回执由调用应用持有。健康状态和会话握手报告可用能力，应用可以独立升级或替换服务地址。
 
-当前采用显式模型分工：`/v1` 的 `omni-default` 负责实时语音助手与全双工编排（默认将 LLM 轮次路由至 `OMNI_DUPLEX_LLM_MODEL=llm-default`，窗口 `262144`）；`/llm/v1` 默认暴露 `llm-default`（基座 `ukisai/Swift-1.5-Qwen3.8-27b-INT4`），并支持通过可选环境变量 `LLM_EXTRA_MODEL_ALIASES`（例 `llm-zh-chat=llm-zh-chat`）注册额外 LoRA 模型别名，所有别名共享同一上游准入队列与 token 预算。所有服务均在当前双 3090 工作站。Chat 调用方通过 messages 提交历史和所选记忆，显式选择模型，并负责 Agent 编排与返回工具的执行。
+当前采用显式模型分工：`/v1` 的 `omni-default`（镜像标识 `omni-duplex`）负责实时语音助手与全双工编排（默认将 LLM 轮次路由至 `OMNI_DUPLEX_LLM_MODEL=llm-default`，窗口 `262144`）；`/llm/v1` 默认暴露 `llm-default`（默认基座 `Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE`，`--target workstation-qwen38` 可一键切回 `ukisai/Swift-1.5-Qwen3.8-27b-INT4`），并支持通过可选环境变量 `LLM_EXTRA_MODEL_ALIASES`（例 `llm-zh-chat=llm-zh-chat`）注册额外 LoRA 模型别名，所有别名共享同一上游准入队列与 token 预算。所有服务均在当前双 3090 工作站。Chat 调用方通过 messages 提交历史和所选记忆，显式选择模型，并负责 Agent 编排与返回工具的执行。
 
 ## 已有推理接口
 
@@ -15,7 +15,7 @@
 | `POST /v1/chat/prompt_tokens` | 文本按同一聊天模板计量，供需要精确上下文预算的客户端使用。 |
 | `GET /v1/realtime?duplex=1` | Realtime WebSocket。以 `session.created` 报告的能力确定输入模态、切片、字幕、打断、恢复和播放确认。 |
 
-当前主线工作站下，CPU `omni-engine` 将上下文窗口对齐为 `LLM_TP2_MAX_MODEL_LEN`（默认 `262144`，通过 `OMNI_DUPLEX_LLM_MODEL=llm-default` 路由）；在旧版单卡回滚目标（`--target workstation-legacy`，MiniCPM-o 8192）下，Omni 边界夹具显式关闭 CoT，已验证 20 条消息、7,928 个输入 tokens 的多轮历史检索；超限输入返回 400，调用方可先计量再选择保留的历史与记忆。计量接口允许计算超出窗口的文本，用于压缩预算。[8K 边界证据](../evaluations/results/omni-8k-multi-turn-workstation.json)。
+当前主线工作站下，CPU `omni-engine` 将上下文窗口对齐为 `${LLM_QWEN4_MAX_MODEL_LEN:-${LLM_TP2_MAX_MODEL_LEN:-262144}}`（默认 `262144`，通过 `OMNI_DUPLEX_LLM_MODEL=llm-default` 路由）；在旧版单卡回滚目标（`--target workstation-legacy`，MiniCPM-o 8192）下，Omni 边界夹具显式关闭 CoT，已验证 20 条消息、7,928 个输入 tokens 的多轮历史检索；超限输入返回 400，调用方可先计量再选择保留的历史与记忆。计量接口允许计算超出窗口的文本，用于压缩预算。[8K 边界证据](../evaluations/results/omni-8k-multi-turn-workstation.json)。
 
 Bearer 鉴权、排队、取消、超时和管理接口由[网关规范](../services/gateway/README.md)维护。双工能力由会话握手协商。
 
@@ -35,17 +35,18 @@ Bearer 鉴权、排队、取消、超时和管理接口由[网关规范](../serv
 
 ## CoT 默认与调用方预算
 
-Omni Chat、后台 LLM Chat／Responses 默认 `chat_template_kwargs.enable_thinking=true`。网关在模板计量与推理前应用相同默认值，保留调用方显式覆盖；对于后台 LLM（`/llm`），当 `enable_thinking=true` 且调用方未显式传入 `thinking_token_budget` 时，网关自动注入 `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`（由 `vLLM 0.34.0` 原生预算采样控制，防止长上下文思考耗尽输出空间；未配置该环境变量时回落为 `None`）。纯 CPU `omni-engine` 在执行实时语音双工的 LLM 轮次时会自动显式设置 `enable_thinking=false` 与 `reasoning: {"effort": "none"}`，以压低语音首字延迟；LLM 结构化 JSON Schema 输出同时经过网关 `schema_compat`（为 `vLLM xgrammar` 移除不兼容的 `multipleOf`/`uniqueItems` 及与 `pattern`/`format` 共存的字符串 `minLength`/`maxLength`）。
+Omni Chat、后台 LLM Chat／Responses 默认 `chat_template_kwargs.enable_thinking=true`。网关在模板计量与推理前应用相同默认值，保留调用方显式覆盖；对于后台 LLM（`/llm`），当思考开启且调用方未显式传入 `thinking_token_budget` 时，网关自动注入 `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`（由 vLLM 原生预算采样控制，防止长上下文思考耗尽输出空间；未配置该环境变量时回落为 `None`）。当调用方显式传入 `chat_template_kwargs.reasoning_effort` 且未传入 `enable_thinking` 时，网关不额外注入冲突的 `enable_thinking`，并仅在 `reasoning_effort` 不为 `'none'`/`'off'` 时注入默认思考预算。纯 CPU `omni-engine` 在执行实时语音双工的 LLM 轮次时会自动显式设置 `enable_thinking=false` 与 `reasoning: {"effort": "none"}`，以压低语音首字延迟；LLM 结构化 JSON Schema 输出同时经过网关 `schema_compat`（为 `vLLM xgrammar` 移除不兼容的 `multipleOf`/`uniqueItems` 及与 `pattern`/`format` 共存的字符串 `minLength`/`maxLength`）。
 
 在 `--target workstation-legacy` 下，MiniCPM-o Chat 沿用固定官方配置，总生成默认值为 2048，未设置 `LLM_DEFAULT_THINKING_TOKEN_BUDGET` 时保持上游 `thinking_token_budget=None`。[固定版官方部署](https://github.com/vllm-project/vllm-omni/blob/v0.32.0/vllm_omni/deploy/minicpmo_4_5.yaml)。调用方应显式设置合适的总输出上限，以便短请求共享预算并发；思考与正文都占用这份输出额度。
 
 | 字段 | 外部用法 |
 | --- | --- |
-| `chat_template_kwargs.enable_thinking` | 布尔值；显式 `false` 可关闭，省略默认开启。适用于 Chat 与 Responses。 |
-| `thinking_token_budget` | 本地扩展，非负整数限制思考阶段，`-1` 采用上游语义，思考额度由总输出与上下文上限约束；省略为上游默认。Chat 和 Responses 均转交同一采样器，思考与正文共享总输出额度。 |
+| `chat_template_kwargs.enable_thinking` | 布尔值；显式 `false` 可关闭，省略且未指定 `chat_template_kwargs.reasoning_effort` 时默认开启。适用于 Chat 与 Responses。 |
+| `chat_template_kwargs.reasoning_effort` | 传给模型模板的推理强度（Qwen4 支持 `'off'`/`'none'` 关闭思考，或 `'low'` 等开启）；未同时传 `enable_thinking` 时网关保留原样不覆写。 |
+| `thinking_token_budget` | 本地扩展，非负整数限制思考阶段，`-1` 采用上游语义，思考额度由总输出与上下文上限约束；省略为网关默认 `16384`（未配置环境变量时为上游默认）。Chat 和 Responses 均转交同一采样器，思考与正文共享总输出额度。 |
 | Chat `max_tokens`；LLM Chat 也接受 `max_completion_tokens` | 限制思考＋正文总输出。Omni Chat 使用 `max_tokens`。 |
 | Responses `max_output_tokens` | 限制思考＋正文总输出；同样参与共享 token 准入。 |
-| Responses `reasoning.effort`／Chat `reasoning_effort` | 透传上游模板能力；`none` 在未显式指定模板开关时关闭思考。严格思考配额使用 `thinking_token_budget`。 |
+| Responses `reasoning.effort`／Chat `reasoning_effort` | 透传上游模板能力；`reasoning.effort="none"` 可干净关闭思考（`0` 思考 tokens）。注意：vLLM Responses OpenAI 协议模型 `Reasoning.effort` 为 `Literal['none','minimal','low','medium','high','xhigh','max']`，直接传 `reasoning.effort="off"` 会返回 HTTP 400（Chat 侧 `reasoning_effort` 与 `chat_template_kwargs.reasoning_effort="off"` 可用）。严格思考配额使用 `thinking_token_budget`。 |
 | Responses `include_reasoning=false` | 隐藏返回的思考内容；生成的思考继续计入 tokens。 |
 
 例如调用方可提交 `{"model":"llm-default","input":"计算 37×48","stream":true,"max_output_tokens":1024,"thinking_token_budget":256}`；该值作为单次请求的显式预算生效。SDK 通过 `extra_body` 发送本地扩展字段。思考预算按模型标记阶段计量；正文解释的总长度与格式分别由总输出额度和结构化约束控制。保留的 Responses 历史、工具结果与思考／正文共同使用模型上下文与准入预算。
@@ -75,7 +76,7 @@ CPU `omni-duplex` 实时双工使用 Silero VAD 与 `enable_thinking=false` 低�
 
 当前默认 `--target workstation`（`omni-duplex 1.0`）采用纯 CPU 工程全双工编排（Silero VAD ONNX + `omni-asr` + `llm-engine` + `omni-tts`，`OMNI_DUPLEX_CAP=4`），不再受限于 MiniCPM-o / Code2Wav 的 8K 窗口或 2 槽位：
 
-- 语音轮次通过 `OMNI_DUPLEX_LLM_MODEL`（默认 `llm-default`）调用 `262144` 上下文的 `llm-engine`（显式关闭 CoT 以降低首字延迟）；会话内按有序条目维护对话历史以稳定 `Qwen3.8-27B` 前缀缓存，支持 `epoch` 打断隔离、`playback.ack` 按已播毫秒截断未播正文以及 `session.update` 的 `extra_body`（如 `auto_response`、`duplex_initial_user_text`），不执行 8K `basic`/`context` token 水位驱逐。
+- 语音轮次通过 `OMNI_DUPLEX_LLM_MODEL`（默认 `llm-default`）调用 `262144` 上下文的 `llm-engine`（显式关闭 CoT 以降低首字延迟）；会话内按有序条目维护对话历史以稳定 `llm-default`（Qwen4 / Qwen3.8）前缀缓存，支持 `epoch` 打断隔离、`playback.ack` 按已播毫秒截断未播正文以及 `session.update` 的 `extra_body`（如 `auto_response`、`duplex_initial_user_text`），不执行 8K `basic`/`context` token 水位驱逐。
 
 以下窗口配置仅适用于回滚目标 `--target workstation-legacy`（`vLLM-Omni 0.32.0` 上的 MiniCPM-o 8K 原生双工，2 槽位）：
 
@@ -113,7 +114,7 @@ CPU `omni-duplex` 实时双工使用 Silero VAD 与 `enable_thinking=false` 低�
 
 使用 `POST /llm/v1/responses`，模型 `llm-default`（或通过 `LLM_EXTRA_MODEL_ALIASES` 配置并在 `/llm/v1/models`、`GET /llm/healthz` 的 `extra_aliases` 字段中报告就绪的扩展别名），设置 `stream: true` 接收原生增量 SSE。支持文本、内嵌图片、多轮 `previous_response_id`、JSON Schema 及 function 工具调用输出；工具由应用执行。`GET /llm/v1/responses/{id}` 与 `POST /llm/v1/responses/{id}/cancel` 只允许原调用方访问，其他调用方得到 404。
 
-当前实现 vLLM 0.34.0 TP=2 的上述 HTTP／SSE 子集（默认采用 A/B 胜出配置 **B1**：`Swift-1.5-Qwen3.8-27b-INT4`、`MTP=3`、`LLM_TP2_ENABLE_LORA=0`、`LLM_TP2_COMPILATION_MODE=0`、`LLM_TP2_MAX_NUM_BATCHED_TOKENS=8192`；支持按需在 `.env` 开启可选 LoRA + `LLM_EXTRA_MODEL_ALIASES`、`dspark`/`dflash` 或回滚 `RedHatAI/Qwen3.8-27B-INT4` 基座，实测 A/B 数据见[工作站部署](deployment/workstation.md#swift-15-tp2-工作站实测-ab-门禁2026-11-29)）。响应与续接关系保存在引擎进程内；业务历史由调用方持久化，重启后可用保存的历史发起新请求。后台任务在客户端断开后保留准入直到结束或取消；前台流式请求断开会取消。详见[网关规范](../services/gateway/README.md)。
+当前主线在 `vLLM 0.1.dev26393 (qwen4)` TP=2 上实现上述 HTTP／SSE 子集（默认采用 A/B 胜出配置 **A0**：`Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE@ee8dacf40c7a45f43a4ede1843499e99cbfb09b1`、`LLM_QWEN4_KV_CACHE_DTYPE=fp8`、`LLM_QWEN4_INDEXER_KV_DTYPE=bf16`、`LLM_QWEN4_ENGRAM_DISK_OFFLOAD=1`、`MTP=1` + `index_share=1`、`LLM_QWEN4_DISABLE_CUSTOM_ALL_REDUCE=1`、`LLM_QWEN4_TRUST_REMOTE_CODE=1`、`LLM_QWEN4_MAX_NUM_BATCHED_TOKENS=4096`、`--reasoning-parser qwen4`、`--tool-call-parser qwen4`、`xgrammar`；支持 `--target workstation-qwen38` 一键回退 `Swift-1.5-Qwen3.8-27b-INT4` / `vLLM 0.34.0` 或 `--target workstation-legacy` 回退单卡栈，实测数据见[工作站部署](deployment/workstation.md#qwen4-35b-a3b-tp2-工作站实测-ab-门禁与验收2026-12-07)与[实测报告](../evaluations/results/qwen4-35b-a3b-workstation.json)）。响应与续接关系保存在引擎进程内；业务历史由调用方持久化，重启后可用保存的历史发起新请求。后台任务在客户端断开后保留准入直到结束或取消；前台流式请求断开会取消。详见[网关规范](../services/gateway/README.md)。
 
 读图继续使用 `llm-default`（或已配置的在线别名）。消息 content 可按顺序包含 `{"type":"input_text","text":"描述这个时码的画面"}` 和 `{"type":"input_image","image_url":"data:image/jpeg;base64,…","detail":"auto"}`。使用 JPEG、PNG 或 WebP 的内嵌数据，每次请求最多八张，实际部署可下调。普通文本继续用 Responses 或 Chat。看图与生成新图是不同接口。
 
@@ -123,11 +124,11 @@ CPU `omni-duplex` 实时双工使用 Silero VAD 与 `enable_thinking=false` 低�
 
 外部编排器统一使用后台 `base_url=http://100.119.17.6:8000/llm/v1`、模型 `llm-default`（或配置的 `LLM_EXTRA_MODEL_ALIASES` 别名）和应用 Bearer，优先调用 Responses；Chat 保留兼容。每个逻辑 worker 单独持有历史或 `previous_response_id` 分支；任务、交接、工具执行、共享记忆和工作区操作由应用项目负责。
 
-LLM 单请求上限保留 `262144` tokens，TP=2 工作站默认允许 `8` 个生成序列（`LLM_TP2_MAX_NUM_SEQS=8`）；legacy 单卡目标（`--target workstation-legacy`）为 4 个生成序列与 9 GiB BF16 KV。所有活跃 Chat／Responses（含 `llm-default` 与任意 `LLM_EXTRA_MODEL_ALIASES` 扩展别名）共用 `LLM_TOKEN_BUDGET=262144`：每次准入预留完整模板输入（含 instructions、tools 和已保存续接历史）加最大输出，Chat 多候选分别计入序列和预算。计量使用同一引擎渲染器的实际 token 数。B1 实测单路中文 `76.31 tok/s`、单路代码 `123.01 tok/s`、4 路合计 `191.27 tok/s`，详情见[工作站部署](deployment/workstation.md#swift-15-tp2-工作站实测-ab-门禁2026-11-29)。
+LLM 单请求上限保留 `262144` tokens，TP=2 工作站默认允许 `8` 个生成序列（`LLM_QWEN4_MAX_NUM_SEQS=8`；`--target workstation-qwen38` 为 `LLM_TP2_MAX_NUM_SEQS=8`；`--target workstation-legacy` 单卡目标为 `LLM_MAX_NUM_SEQS=4` 与 9 GiB BF16 KV）。所有活跃 Chat／Responses（含 `llm-default` 与任意 `LLM_EXTRA_MODEL_ALIASES` 扩展别名）共用 `LLM_TOKEN_BUDGET=262144`：每次准入预留完整模板输入（含 instructions、tools 和已保存续接历史）加最大输出，Chat 多候选分别计入序列和预算。计量使用同一引擎渲染器的实际 token 数。Qwen4 A0 实测提供 **`2.30x`（`603,669` tokens）** 262K KV 余量，non-thinking 单路中文 **`152.92 tok/s`**、代码 **`176.39 tok/s`**、4 路合计 **`545.26 tok/s`**；CoT 开启 90 秒验收单路 **`176.80 tok/s`**、空闲 4 路合计 **`490.56 tok/s`**，详情见[工作站部署](deployment/workstation.md#qwen4-35b-a3b-tp2-工作站实测-ab-门禁与验收2026-12-07)与[实测报告](../evaluations/results/qwen4-35b-a3b-workstation.json)。
 
 调用方应显式设置 `max_output_tokens`（Chat 为 `max_completion_tokens`／`max_tokens`），以释放短请求并发空间；省略时保留引擎默认输出上限，可能按整个剩余窗口预留并串行运行。长短请求按 FIFO 等待可用序列与 token；达到队列上限或等待超时返回 429 和 Retry-After，单请求预算本身不可容纳返回 400。`/llm/api/mode` 报告 `reserved_tokens`、`available_tokens`、`token_budget`、活跃序列和排队数。后台及断流保留规则同上，结束或取消后释放预算。
 
-`LLM_TP2_MAX_NUM_SEQS`（legacy 目标为 `LLM_MAX_NUM_SEQS`）同时配置引擎和网关；`LLM_TOKEN_BUDGET` 控制全局活跃预留，模型窗口由 `max_model_len` 独立配置。`LLM_QUEUE_LIMIT`、`LLM_QUEUE_TIMEOUT`、`LLM_REQUEST_TIMEOUT` 可独立设置后台排队和总期限，默认继承现有 16／5 秒／1200 秒；Omni 的实时通道保持独立。提高并发或预算必须重新验证显存余量与混合推理吞吐。
+`LLM_QWEN4_MAX_NUM_SEQS`（`workstation-qwen38` 为 `LLM_TP2_MAX_NUM_SEQS`，legacy 目标为 `LLM_MAX_NUM_SEQS`）同时配置引擎和网关；`LLM_TOKEN_BUDGET` 控制全局活跃预留，模型窗口由 `max_model_len` 独立配置。`LLM_QUEUE_LIMIT`、`LLM_QUEUE_TIMEOUT`、`LLM_REQUEST_TIMEOUT` 可独立设置后台排队和总期限，默认继承现有 16／5 秒／1200 秒；Omni 的实时通道保持独立。提高并发或预算必须重新验证显存余量与混合推理吞吐。
 
 当前验收范围是 provider API，具体 Antigravity／agent-orchestrator 客户端接入留在应用项目。[provider 约定](../services/gateway/README.md#external-orchestration-clients)。
 

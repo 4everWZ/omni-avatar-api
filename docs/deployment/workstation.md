@@ -2,9 +2,9 @@
 
 默认 `--target workstation` 采用 Personal-Agent-First 双卡并行布局：
 
-- **LLM (`llm-engine`)**：默认锁定 A/B 胜出配置 **B1**：基座 `ukisai/Swift-1.5-Qwen3.8-27b-INT4`（SHA `81a28ee75eb1cd469f209813a368a79a7e3db3bc`），`LLM_TP2_SPECULATIVE_METHOD=mtp`（`MTP=3`）、`LLM_TP2_ENABLE_LORA=0`、`LLM_TP2_COMPILATION_MODE=0`（沿用 vLLM 0.34.0 对 Qwen3.5 默认启用的可打断 CUDA Graphs）、`LLM_TP2_MAX_NUM_BATCHED_TOKENS=8192`、`LLM_TP2_MAMBA_CACHE_MODE` 留空；基于 `vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1`（镜像 `omni-api-llm:0.34.0`），`TP=2` 横跨双 3090（`LLM_GPU_DEVICE_0=0`、`LLM_GPU_DEVICE_1=1`，`LLM_TP2_GPU_MEMORY_UTILIZATION=0.80`，`shm_size: 16gb`），默认 262144 上下文、8 并发序列、持久化 `vllm-compile-cache` 与 `triton-cache` 命名卷及 `healthcheck.start_period=8m`（同时保留可选 LoRA / `LLM_EXTRA_MODEL_ALIASES` 与 `dspark` / `dflash` 配置入口）。
+- **LLM (`llm-engine`)**：默认采用实测胜出配置 **A0**（`Qwen4-35B-A3B` W4A16-FP8PLE）：基座 `Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE`（SHA `ee8dacf40c7a45f43a4ede1843499e99cbfb09b1`；备选 `ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound@996e6ed28691114272ff0939a3dd09e59d9e2841`），`LLM_QWEN4_SPECULATIVE_METHOD=mtp`（`MTP=1`、`LLM_QWEN4_MTP_INDEX_SHARE=1`）、`LLM_QWEN4_KV_CACHE_DTYPE=fp8`、`LLM_QWEN4_INDEXER_KV_DTYPE=bf16`、`LLM_QWEN4_ENGRAM_DISK_OFFLOAD=1`、`LLM_QWEN4_DISABLE_CUSTOM_ALL_REDUCE=1`、`LLM_QWEN4_TRUST_REMOTE_CODE=1`、`LLM_QWEN4_COMPILATION_MODE=0`、`LLM_QWEN4_MAX_NUM_BATCHED_TOKENS=4096`、`VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=256`、`LLM_QWEN4_REASONING_PARSER=qwen4`、`LLM_QWEN4_TOOL_CALL_PARSER=qwen4`、`LLM_QWEN4_STRUCTURED_OUTPUTS_BACKEND=xgrammar`；基于 `vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286`（镜像 `omni-api-llm:qwen4`，vLLM `0.1.dev26393+gf247de72b`），`TP=2` 横跨双 3090（`LLM_GPU_DEVICE_0=0`、`LLM_GPU_DEVICE_1=1`，`LLM_QWEN4_GPU_MEMORY_UTILIZATION=0.80`，`shm_size: 16gb`），默认 `262144` 上下文、`8` 并发序列、持久化 `vllm-compile-cache` 与 `triton-cache` 命名卷及 `healthcheck.start_period=8m`（通过 `deploy/compose/llm-tp2-qwen4.yml` 挂载，同时完整保留 `deploy/compose/llm-tp2.yml` 供 `--target workstation-qwen38` 一键回退）。
 - **TTS (`omni-tts`)**：默认 `Qwen/Qwen3-TTS-12Hz-0.6B-Base`（SHA `5d83992436eae1d760afd27aff78a71d676296fc`；内含 `speech_tokenizer`）运行于 GPU 1（`TTS_GPU_DEVICE=1`，`pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime@sha256:7b324d212a4450795b49edba9949b7cdc72429148a64e974334bfe5774d51385`，镜像 `omni-api-tts:qwen3-0.6b`）。
-- **全双工与 ASR (`omni-engine` + `omni-asr`)**：纯 CPU 运行，零显存占用。`omni-engine`（`python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64`，镜像 `omni-api-duplex:1.0`）使用 `onnx-community/silero-vad`（SHA `e71cae966052b992a7eca6b17738916ce0eca4ec`）串联 `omni-asr`（`omni-api-asr:small-int8`）、`llm-engine`（默认路由到 `OMNI_DUPLEX_LLM_MODEL=llm-default`，窗口 `262144`）与 `omni-tts`；`OMNI_DUPLEX_CAP=4`。
+- **全双工与 ASR (`omni-engine` + `omni-asr`)**：纯 CPU 运行，零显存占用。`omni-engine`（`python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64`，镜像 `omni-api-duplex:1.0`，默认模型标识 `OMNI_DUPLEX_MODEL_ID=omni-duplex`）使用 `onnx-community/silero-vad`（SHA `e71cae966052b992a7eca6b17738916ce0eca4ec`）串联 `omni-asr`（`omni-api-asr:small-int8`）、`llm-engine`（默认路由到 `OMNI_DUPLEX_LLM_MODEL=llm-default`，窗口跟随 `${LLM_QWEN4_MAX_MODEL_LEN:-${LLM_TP2_MAX_MODEL_LEN:-262144}}`）与 `omni-tts`；`OMNI_DUPLEX_CAP=4`。
 - **可选生图 (`omni-images`)**：默认放在 GPU 0（`IMAGE_GPU_DEVICE=0`），避开 GPU 1 的常驻 `omni-tts`；作业期间按 `OMNI_IMAGE_LLM_SLEEP_STRATEGY=auto` 自动释放 TP=2 KV 或休眠卸载权重，完成后恢复。
 
 网关统一暴露推理 API，应用负责身份、历史、长期记忆、Agent 编排及工具执行。
@@ -15,19 +15,19 @@
 
 双 3090 工作站可在 `.env` 中使用索引或 GPU UUID 绑定 `LLM_GPU_DEVICE_0`、`LLM_GPU_DEVICE_1`、`TTS_GPU_DEVICE`（默认 1）与 `IMAGE_GPU_DEVICE`（默认 0）。注意：TP=2 按双卡剩余显存较小的那一侧切分 KV，因此**不要**把 `omni-images` 放到与 `omni-tts` 相同的 GPU 1。
 
-- **升级 `Qwen3-TTS-12Hz-1.7B-Base`**：将 `.env` 中的 `TTS_MODEL_ID` 设为 `Qwen/Qwen3-TTS-12Hz-1.7B-Base`、`TTS_CHECKPOINT` 设为 `fd4b254389122332181a7c3db7f27e918eec64e3`，并把 `LLM_TP2_GPU_MEMORY_UTILIZATION` 从 `0.80` 下调至 `0.72`（为 GPU 1 留出 ~6.7 GiB 余量后即可常驻），再执行 `tts-model-fetch` 并重启 `omni-tts`。
-- **切换 CPU `Genie-TTS`（0 MiB 显存）**：在 `.env` 设置 `TTS_BACKEND=genie`（及 `GENIE_DATA_DIR` / `GENIE_MODEL_DIR` / `GENIE_CHARACTER_NAME`），可完全腾空 GPU 1 上的 TTS 显存，为 `llm-engine` 释放更高 `LLM_TP2_GPU_MEMORY_UTILIZATION` 或 `262144` 上下文。
+- **升级 `Qwen3-TTS-12Hz-1.7B-Base`**：将 `.env` 中的 `TTS_MODEL_ID` 设为 `Qwen/Qwen3-TTS-12Hz-1.7B-Base`、`TTS_CHECKPOINT` 设为 `fd4b254389122332181a7c3db7f27e918eec64e3`，并把 `LLM_QWEN4_GPU_MEMORY_UTILIZATION`（或 `--target workstation-qwen38` 下的 `LLM_TP2_GPU_MEMORY_UTILIZATION`）从 `0.80` 下调至 `0.72`（为 GPU 1 留出 ~6.7 GiB 余量后即可常驻），再执行 `tts-model-fetch` 并重启 `omni-tts`。
+- **切换 CPU `Genie-TTS`（0 MiB 显存）**：在 `.env` 设置 `TTS_BACKEND=genie`（及 `GENIE_DATA_DIR` / `GENIE_MODEL_DIR` / `GENIE_CHARACTER_NAME`），可完全腾空 GPU 1 上的 TTS 显存，为 `llm-engine` 释放更高 `LLM_QWEN4_GPU_MEMORY_UTILIZATION` 或 KV 余量。
 - **可控开关与回退**：
-  - 思考默认上限由 `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384` 控制；`LLM_TP2_ASYNC_SCHEDULING`、`LLM_TP2_ENABLE_PREFIX_CACHING`、`LLM_TP2_ENABLE_LORA` 均可在 `.env` 单独切换，无需改镜像（`LLM_TP2_MAMBA_CACHE_MODE` 默认留空，避免 vLLM 0.34.0 弃用参数告警）。
-  - **编译模式与持久化缓存**：`llm-engine` 默认 `LLM_TP2_COMPILATION_MODE=0`（vLLM 0.34.0 对 `_QWEN3_5_ARCHITECTURES` 自动启用 `VLLM_USE_BREAKABLE_CUDAGRAPH=1` 并设为 `CompilationMode.NONE`；保留 `/models:ro` 只读绑定及持久化命名卷 `vllm-compile-cache:/root/.cache/vllm`、`triton-cache:/root/.triton`，供未来升级编译支持后直接复用）。
-  - **投机解码（MTP / DSpark-zh / DFlash）与可选 LoRA**：
-    - 默认 `LLM_TP2_SPECULATIVE_METHOD=mtp`（`MTP=3`、`LLM_TP2_MTP_NUM_SPECULATIVE_TOKENS=3`），为当前唯一兼顾 `>= 1.0x` 262K KV 余量与最高实测吞吐的方案；可按需在 `.env` 设 `dspark`/`dflash`（需配置 `LLM_TP2_DRAFT_MODEL_ID` / `LLM_TP2_DRAFT_CHECKPOINT` 并视显存下调 `LLM_TP2_MAX_MODEL_LEN`）或 `none`。
-    - 可选 LoRA 与网关多别名：`LLM_TP2_ENABLE_LORA` 默认为 `0`，需要加载 LoRA 时在 `.env` 填写 `LLM_TP2_ENABLE_LORA=1`、`LLM_TP2_LORA_NAME`、`LLM_TP2_LORA_REPO_ID`、`LLM_TP2_LORA_CHECKPOINT` 与 `LLM_TP2_EXTRA_MODEL_ALIASES=<alias>=<lora_name>`（`llm-model-fetch` 会自动对 VLM LoRA 规范化键名前缀）。
-    - 回退上一版基座模型：在 `.env` 设置 `LLM_TP2_MODEL_ID=RedHatAI/Qwen3.8-27B-INT4`、`LLM_TP2_CHECKPOINT=71dface38d4cbfa34121f1d446d4a0fa1025f13c`，确认快照已拉取后 `up -d` 即可热切回。
+  - 思考默认上限由 `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384` 控制；Qwen4 主线默认启用 `LLM_QWEN4_KV_CACHE_DTYPE=fp8`、`LLM_QWEN4_INDEXER_KV_DTYPE=bf16`、`LLM_QWEN4_ENGRAM_DISK_OFFLOAD=1`（将 ~20.5 GiB FP8 PLE 保留在磁盘而非占用 ~41 GiB 主机内存与 Swap）、`LLM_QWEN4_DISABLE_CUSTOM_ALL_REDUCE=1`（双 3090 无 NVLink `PHB` 拓扑）及 `LLM_QWEN4_TRUST_REMOTE_CODE=1`（离线加载 HF 仓库自带 `*_qwen4.py` 分词与处理器）；如要以更高单路吞吐换取较小 KV 池，可在 `.env` 将 `LLM_QWEN4_KV_CACHE_DTYPE` 改为 `auto`（BF16，1.31x KV）或将 `LLM_QWEN4_MTP_NUM_SPECULATIVE_TOKENS` 设为 `3`。
+  - **编译模式与持久化缓存**：`llm-engine` 默认 `LLM_QWEN4_COMPILATION_MODE=0`（与 `--target workstation-qwen38` 一致；保留 `/models:ro` 只读绑定及持久化命名卷 `vllm-compile-cache:/root/.cache/vllm`、`triton-cache:/root/.triton`）。
+  - **投机解码与可选 LoRA**：
+    - Qwen4 主线默认 `LLM_QWEN4_SPECULATIVE_METHOD=mtp`（`MTP=1`、`LLM_QWEN4_MTP_INDEX_SHARE=1`），在 262K 上下文下实测兼顾 **2.30x** KV 余量（603,669 tokens）与更高中文端到端吞吐；`--target workstation-qwen38` 回退栈默认 `LLM_TP2_SPECULATIVE_METHOD=mtp`（`MTP=3`），并保留 `dspark` / `dflash`（需降上下文）配置入口。
+    - 可选 LoRA 与网关多别名：`LLM_QWEN4_ENABLE_LORA`（或 `LLM_TP2_ENABLE_LORA`）默认为 `0`，需要加载 LoRA 时在 `.env` 填写对应的 `*_ENABLE_LORA=1`、`*_LORA_NAME`、`*_LORA_REPO_ID`、`*_LORA_CHECKPOINT` 与 `*_EXTRA_MODEL_ALIASES=<alias>=<lora_name>`（`llm-model-fetch` 会自动对 VLM LoRA 规范化键名前缀）。
+    - 回退 Qwen3.8 TP=2（`--target workstation-qwen38`）：`omni-api-llm:0.34.0` 镜像与 `Swift-1.5-Qwen3.8-27b-INT4`（或 `RedHatAI/Qwen3.8-27B-INT4@71dface38d4cbfa34121f1d446d4a0fa1025f13c`）快照均保留互不覆盖，一条命令即可切回。
 
 ### 组合启动
 
-统一入口默认组合 `base.yml`、`workstation.yml`、`llm.yml`、`inference.yml`、`asr.yml`、`llm-tp2.yml`、`tts.yml` 与 `omni-duplex.yml`；`--vpn` 添加私网监听，`--images` 添加 Klein 4B 生图。`llm-model-fetch` 除拉取基座模型外，在 `.env` 配置了 LoRA 或草稿模型时也会一并拉取（并自动规范化 VLM LoRA 键名前缀）。
+统一入口默认组合 `base.yml`、`workstation.yml`、`llm.yml`、`inference.yml`、`asr.yml`、`llm-tp2-qwen4.yml`、`tts.yml` 与 `omni-duplex.yml`；`--vpn` 添加私网监听，`--images` 添加 Klein 4B 生图。`llm-model-fetch` 除拉取基座模型外，在 `.env` 配置了 LoRA 或草稿模型时也会一并拉取（并自动规范化 VLM LoRA 键名前缀）。
 
 ```sh
 python tools/compose.py --vpn -- config --quiet
@@ -36,6 +36,14 @@ python tools/compose.py -- --profile assets run --rm llm-model-fetch
 python tools/compose.py -- --profile assets run --rm tts-model-fetch
 python tools/compose.py -- --profile assets run --rm vad-model-fetch
 python tools/compose.py --vpn -- up -d --wait
+```
+
+### 回退 Qwen3.8 TP=2 栈（`--target workstation-qwen38`）
+
+保留原 `ukisai/Swift-1.5-Qwen3.8-27b-INT4@81a28ee75eb1cd469f209813a368a79a7e3db3bc`（`omni-api-llm:0.34.0`、`deploy/compose/llm-tp2.yml`）及其 `LLM_TP2_*` 环境变量与共享 CPU 双工层；如需切回 Qwen3.8 TP=2（按需附加 `--images`、`--vpn`）：
+
+```sh
+python tools/compose.py --target workstation-qwen38 --images --vpn -- up -d --wait
 ```
 
 ### 回退旧版单卡栈（`--target workstation-legacy`）
@@ -71,23 +79,40 @@ python tools/compose.py --target llm -- stop llm-engine
 
 | 入口 | 职责与配置 |
 | --- | --- |
-| `/v1`，`omni-default` | CPU 全双工编排器（Silero VAD + `omni-asr` + `llm-engine` + `omni-tts`）；默认将语音 LLM 轮次路由至 `OMNI_DUPLEX_LLM_MODEL=llm-default`，Chat 窗口跟随 `LLM_TP2_MAX_MODEL_LEN`（默认 262144），`--target workstation-legacy` 下为 8192。 |
+| `/v1`，`omni-default` | CPU 全双工编排器（Silero VAD + `omni-asr` + `llm-engine` + `omni-tts`，镜像标识 `omni-duplex`）；默认将语音 LLM 轮次路由至 `OMNI_DUPLEX_LLM_MODEL=llm-default`，Chat 窗口跟随 `${LLM_QWEN4_MAX_MODEL_LEN:-${LLM_TP2_MAX_MODEL_LEN:-262144}}`（默认 262144），`--target workstation-legacy` 下为 8192。 |
 | `/v1/realtime?duplex=1` | WebSocket 实时语音（16 kHz PCM16 输入 / 24 kHz PCM16 输出、打断 `epoch` 隔离与 `video_frames` 视觉注入），`OMNI_DUPLEX_CAP=4`（默认 4 路并发）。 |
 | `/v1/audio/speech` | 零样本参考音色朗读；默认经 `omni-tts` 合成并由 CPU `omni-asr` 盲转写核对后返回 24 kHz WAV。 |
 | `/v1/audio/transcriptions` | CPU `faster-whisper` 离线转写与分段时间戳；默认随 `workstation` 启用，旧目标可用 `--asr` 开启。 |
-| `/llm/v1`，`llm-default` | 长上下文 Responses HTTP／增量 SSE，兼容 Chat，支持文本、内嵌图片、结构化与 function 输出；默认指向 `ukisai/Swift-1.5-Qwen3.8-27b-INT4`（若配置 `LLM_TP2_EXTRA_MODEL_ALIASES` 可额外注册 LoRA 别名并共享同一准入槽位与 token 预算）；TP=2 默认窗口 262144、并发 8（可调至 16）。 |
+| `/llm/v1`，`llm-default` | 长上下文 Responses HTTP／增量 SSE，兼容 Chat，支持文本、内嵌图片、结构化与 function 输出；默认指向 `Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE`（`vLLM 0.1.dev26393 (qwen4)`，若配置 `LLM_QWEN4_EXTRA_MODEL_ALIASES` 可额外注册 LoRA 别名并共享同一准入槽位与 token 预算；`--target workstation-qwen38` 切回 `Swift-1.5-Qwen3.8-27b-INT4`）；TP=2 默认窗口 262144、并发 8（可调至 16）。 |
 | `/healthz`、`/llm/healthz` | 各自后端的身份、根目录校验、就绪和准入状态。 |
 | `/v1/images/jobs` | 可选 Klein 生图任务，提交、查询、下载、取消（默认 GPU 0）。 |
 
 现有 Qwen 权重包含视觉部分。升级时用原模型卷重建并重启 `llm-engine`，`LLM_MAX_IMAGES_PER_REQUEST` 默认 8，填写 0 可切回只加载语言部分。以 Responses 同一请求体先计量再生成，核对实际计量和图像内容。变更图片上限、推理并发或 KV 预留后按实测显存复核。
 
-默认开启 CoT 时，`omni-gateway` 会在未显式指定 `thinking_token_budget` 时注入 `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`（由 `vLLM 0.34.0` 原生预算采样控制，防止长上下文思考循环）；调用方可显式覆盖模板开关、思考预算与总输出上限；`omni-engine` 语音对话自动设置 `enable_thinking=false` 以压低首字延迟。[预算字段](../api.md#cot-默认与调用方预算)。
+默认开启 CoT 时，`omni-gateway` 会在未显式指定 `thinking_token_budget` 时注入 `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`（由 vLLM 原生预算采样控制，防止长上下文思考循环）；调用方可显式覆盖模板开关、思考预算与总输出上限（关闭思考请使用 `enable_thinking=false`、`reasoning.effort="none"` 或 `chat_template_kwargs.reasoning_effort="off"`；`reasoning.effort="off"` 会被 vLLM Responses Pydantic `Literal` 拒绝并返回 HTTP 400）；`omni-engine` 语音对话自动设置 `enable_thinking=false` 与 `reasoning.effort="none"` 以压低首字延迟。[预算字段](../api.md#cot-默认与调用方预算)。
 
 ## 并发与计算预算（新默认 vs legacy 基线）
 
-新默认 `workstation` 下：`OMNI_DUPLEX_CAP=4` 控制纯 CPU 全双工与 Omni Chat 共有 4 个实时槽位（默认 `OMNI_DUPLEX_LLM_MODEL=llm-default`）；`LLM_TP2_MAX_NUM_SEQS=8` 与 `LLM_TP2_TOKEN_BUDGET=262144` 控制 `llm-engine` 的活跃请求预留与 FIFO 排队（单请求默认上限 `LLM_TP2_MAX_MODEL_LEN=262144`）。
+新默认 `workstation` 下：`OMNI_DUPLEX_CAP=4` 控制纯 CPU 全双工与 Omni Chat 共有 4 个实时槽位（默认 `OMNI_DUPLEX_LLM_MODEL=llm-default`）；`LLM_QWEN4_MAX_NUM_SEQS=8` 与 `LLM_QWEN4_TOKEN_BUDGET=262144`（`--target workstation-qwen38` 下对应 `LLM_TP2_MAX_NUM_SEQS=8` / `LLM_TP2_TOKEN_BUDGET=262144`）控制 `llm-engine` 的活跃请求预留与 FIFO 排队（单请求默认上限 `262144`）。
 
-### Swift-1.5 TP=2 工作站实测 A/B 门禁（2026-11-29）
+### Qwen4-35B-A3B TP=2 工作站实测 A/B 门禁与验收（2026-12-07）
+
+在双 RTX 3090（Driver `595.99.02` / CUDA `13.2`、PCIe `PHB` 无 NVLink、`61 GiB` RAM、`Qwen3-TTS-12Hz-0.6B-Base` 常驻 GPU 1、`LLM_QWEN4_GPU_MEMORY_UTILIZATION=0.80`、`LLM_QWEN4_MAX_NUM_BATCHED_TOKENS=4096`、`LLM_QWEN4_INDEXER_KV_DTYPE=bf16`、`MTP_INDEX_SHARE=1`、`262144` 上下文）上实测（256 输出 tokens、non-thinking）：
+
+| 配置方案 | 262K KV 门禁 | GPU0 已用/空闲 (MiB) | GPU1 已用/空闲 (MiB) | KV 容量 / 262K 倍数 | 主机 RAM / Swap (MiB) | 热启动 (s) | 单路中文 tok/s (e2e/dec) | 单路代码 tok/s (e2e/dec) | 单路 ~8.5K 长提示 tok/s (e2e/dec) | 4 路合计 tok/s |
+| --- | --- | --- | --- | --- | --- | ---: | --- | --- | --- | ---: |
+| **A0：`fp8` KV，`MTP=1`，`disk_offload=1`** | **PASS（胜出）** | `18117 / 6010` | `20919 / 3209` | **`603,669` (`2.30x`)** | `17264` / `10` | `63` | **`152.92 / 159.10`** | **`176.39 / 184.38`** | **`85.18 / 182.18`** | **`545.26`** |
+| **A1**：`auto` BF16 KV，`MTP=1`，`disk_offload=1` | **PASS**（BF16 备选） | `18115 / 6012` | `20919 / 3209` | `342,412` (`1.31x`) | `16228` / `10` | `63` | `165.21 / 171.95` | `185.00 / 193.66` | `87.43 / 191.47` | `567.35` |
+| **A2**：`fp8` KV，`MTP=3`，`disk_offload=1` | **PASS** | `18099 / 6028` | `20903 / 3225` | `558,402` (`2.13x`) | `16418` / `10` | `63` | `142.11 / 147.71` | `196.22 / 207.55` | `91.92 / 209.93` | `542.75` |
+| **A3**：`fp8` KV，`MTP=1`，`disk_offload=0`（RAM） | **REJECTED**（占满内存与 Swap） | `18093 / 6034` | `20901 / 3227` | `596,285` (`2.27x`) | `41032`（`32915` shm） / `10738` | `110` | `149.79 / 158.09` | `176.75 / 184.79` | `85.21 / 180.23` | `530.42` |
+| **A4**：`auto` BF16 KV，`MTP=3`，`disk_offload=1` | **PASS** | `18101 / 6026` | `20905 / 3223` | `326,201` (`1.24x`) | — | `72` | `160.85 / 167.19` | `203.30 / 214.83` | `91.79 / 216.62` | `569.58` |
+
+胜出配置 **A0** 全栈验收摘要（[完整实测记录](../../evaluations/results/qwen4-35b-a3b-workstation.json)）：
+1. **KV 余量与内存安全**：`fp8` KV + `disk_offload=1` 在 `0.80` 显存上限下提供 **`603,669` tokens（`2.30x` 262K）** KV 池，可同时容纳两路满 262K 或一路 250K 伴随语音／短并发；同时主机 RAM 仅占 `17.3 GiB`（余 `46.1 GiB`）、零 Swap 增长（A3 关闭 `disk_offload` 占用 `41.0 GiB` RAM + `10.7 GiB` Swap 且启动慢至 `110s`）。
+2. **吞吐与 90 秒混跑（CoT 开启，回环 `127.0.0.1:8000`）**：`tools.qualification.thinking`（16 项）与 `tools.qualification.concurrency` 通过；`tools.qualification.throughput --seconds 90` 实测空闲单路 **`176.80` e2e tok/s**（decode `185.38`、TTFT `0.072s`）、空闲 4 路合计 **`490.56` tok/s**（单路 `122.64–126.93`）、全双工通话并发单路 **`175.51` e2e tok/s**、通话并发 4 路合计 **`441.97` tok/s**（单路 `110.49–113.55`，中间峰值 `502.62`），90 秒通话收到 `300` 个音频块（`281` 非静音）。
+3. **API 与 `--images` 同卡切换**：`/llm/healthz`、`duplex.py` 零思考负载、`/llm/v1/{responses,chat}/prompt_tokens`、Responses 归属续接/取消/跨令牌 404、`input_image` 读图、`xgrammar` + `schema_compat`、`qwen4` 函数调用、思考预算矩阵、`/v1/audio/speech`、`/v1/audio/transcriptions` 以及 Klein 生图切换（`6.49s` 休眠释放 `13.43 GiB/GPU`、`41.79s` 出图、`2.56s` 唤醒并成功续接 `KLEIN4921`）全部通过。
+
+### Swift-1.5 TP=2 工作站实测 A/B 门禁（2026-11-29，`--target workstation-qwen38` 回退基线）
 
 在双 RTX 3090（`Qwen3-TTS-12Hz-0.6B-Base` 常驻 GPU 1、`LLM_TP2_GPU_MEMORY_UTILIZATION=0.80`、`LLM_TP2_MAX_NUM_BATCHED_TOKENS=8192`、`262144` 上下文）上对比各候选组合：
 
@@ -215,11 +240,11 @@ ssh -N -L 18080:127.0.0.1:8000 research-2@100.119.17.6
 
 ## 其他部署目标
 
-`--target workstation-legacy` 保留原有 `Qwen3.5-9B + MiniCPM-o-4_5` 分卡组合；`--target workstation-omni` 提供双卡 Omni 配置，`--target workstation-bf16` 提供 BF16 对照；`--target orin` 和 `--target orin-cu129` 提供 AGX 配置与兼容性验证。`workstation` 与 `workstation-legacy` 均支持 `--images` 启用共享 GPU 生图；非纯工作站目标可用 `--asr` 追加 CPU ASR worker（默认 `workstation` 已内置）。直接调用 Docker Compose 时，指定 `--project-directory <仓库根目录>` 和环境文件。AGX 细节见 [Orin](orin.md) 与 [CUDA 12.9](jetpack6-cu129.md)。
+`--target workstation-qwen38` 一键回退 `Swift-1.5-Qwen3.8-27b-INT4`（`vLLM 0.34.0`）TP=2 + CPU 双工组合；`--target workstation-legacy` 保留原有 `Qwen3.5-9B + MiniCPM-o-4_5` 单卡分卡组合；`--target workstation-omni` 提供双卡 Omni 配置，`--target workstation-bf16` 提供 BF16 对照；`--target orin` 和 `--target orin-cu129` 提供 AGX 配置与兼容性验证。`workstation`、`workstation-qwen38` 与 `workstation-legacy` 均支持 `--images` 启用共享 GPU 生图；非纯工作站目标可用 `--asr` 追加 CPU ASR worker（默认 `workstation` 与 `workstation-qwen38` 已内置）。直接调用 Docker Compose 时，指定 `--project-directory <仓库根目录>` 和环境文件。AGX 细节见 [Orin](orin.md) 与 [CUDA 12.9](jetpack6-cu129.md)。
 
 
 ## 容量与发布后的清理
 
-在工作站分别检查 `nvidia-smi`、`free -h`、`df -h` 和 `docker system df`。默认 `workstation` 限制为 TP=2 8 个生成序列（可调 16）与总量 `LLM_TP2_TOKEN_BUDGET=262144`、`OMNI_DUPLEX_CAP=4`；`omni-tts`（0.6B-Base）常驻 GPU 1。所有 LLM 请求按实际模板和输出额度准入，结束或取消后释放。Klein 默认在 GPU 0 上按作业取得显存，通过 `OMNI_IMAGE_LLM_SLEEP_STRATEGY=auto` 先尝试释放 TP=2 KV、不足时直接休眠卸载权重，完成后恢复后台引擎。调整任何常驻容量或上限后复核前台延迟、混跑与剩余显存。
+在工作站分别检查 `nvidia-smi`、`free -h`、`df -h` 和 `docker system df`。默认 `workstation` 限制为 TP=2 `8` 个生成序列（`LLM_QWEN4_MAX_NUM_SEQS=8`，可调 16）与总量 `LLM_QWEN4_TOKEN_BUDGET=262144`、`OMNI_DUPLEX_CAP=4`；`omni-tts`（0.6B-Base）常驻 GPU 1。所有 LLM 请求按实际模板和输出额度准入，结束或取消后释放。Klein 默认在 GPU 0 上按作业取得显存，通过 `OMNI_IMAGE_LLM_SLEEP_STRATEGY=auto` 先尝试释放 TP=2 KV、不足时直接休眠卸载权重，完成后恢复后台引擎。调整任何常驻容量或上限后复核前台延迟、混跑与剩余显存。
 
 在放大容量之前先确认实际瓶颈。发布完成后删除本次临时传输包和测试容器。核对候选镜像引用后，回收过时的 Docker 构建缓存与已退役镜像，保留当前镜像、最近回滚镜像、模型卷、业务卷和待核对应用数据。清理后重测剩余空间与已部署服务健康状态。

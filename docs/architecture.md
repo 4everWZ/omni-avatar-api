@@ -6,7 +6,7 @@ The repository provides shared inference services. Applications own user identit
 flowchart LR
     Client[Applications and external orchestrators] --> Gateway[Authenticated gateway]
     Gateway --> Omni[CPU duplex omni-engine]
-    Gateway --> LLM[TP=2 Swift-1.5-Qwen3.8-27B text and image]
+    Gateway --> LLM[TP=2 Qwen4-35B-A3B text and image]
     Gateway --> ASR[CPU faster-whisper ASR]
     Gateway --> TTS[GPU 1 Qwen3-TTS worker]
     Gateway --> Images[Optional GPU 0 Klein worker]
@@ -21,10 +21,10 @@ flowchart LR
 | Directory | Owns | Runtime dependencies |
 | --- | --- | --- |
 | `services/gateway/` | Authentication, aliases, admission, Responses/Chat/Realtime/Speech/ASR transport and the browser demo. | Private HTTP/WebSocket engine APIs. |
-| `services/omni/` | Pure-CPU engineered full-duplex orchestrator (Silero VAD ONNX + `omni-asr` + `llm-engine` + `omni-tts`), zero VRAM. | `python:3.12-slim-bookworm`, `onnxruntime`, `aiohttp`, pinned Silero VAD ONNX snapshot. |
+| `services/omni/` | Pure-CPU engineered full-duplex orchestrator (`omni-duplex`: Silero VAD ONNX + `omni-asr` + `llm-engine` + `omni-tts`), zero VRAM. | `python:3.12-slim-bookworm`, `onnxruntime`, `aiohttp`, pinned Silero VAD ONNX snapshot. |
 | `services/tts/` | Zero-shot voice-cloning TTS worker (`Qwen3-TTS-12Hz-0.6B-Base` primary, optional `1.7B-Base` / CPU `Genie-TTS` slot). | `pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime`, `faster-qwen3-tts`, bundled `speech_tokenizer`. |
 | `services/asr/` | Standalone CPU offline transcription worker (`/transcribe`). | `python:3.12-slim`, `faster-whisper` (`small` + `int8`), `ffmpeg`. |
-| `services/llm/` | Text-and-image model acquisition, launcher (TP=2/TP=1), Responses admission, GPU control and reasoning budget adapters. | Independently pinned `vllm/vllm-openai:v0.34.0` image and LLM snapshot (`v0.32.0` for legacy rollback). |
+| `services/llm/` | Text-and-image model acquisition, launcher (TP=2/TP=1), Responses admission, GPU control and reasoning budget adapters. | Independently pinned `vllm/vllm-openai:qwen4` (`omni-api-llm:qwen4`, `v0.1.dev26393`) for default Qwen4 TP=2 (`v0.34.0` for `--target workstation-qwen38`, `v0.32.0` for `--target workstation-legacy`). |
 | `services/images/` | CPU prompt encoding, original-precision Klein inference and task-scoped GPU allocation. | Pinned Klein snapshot and Diffusers, isolated by a worker image. |
 | `services/inference/` | Legacy MiniCPM-o model acquisition, launcher, configs and patches retained for `--target workstation-legacy` rollback. | Model snapshots and pinned `vllm/vllm-omni:v0.32.0-x86_64` image. |
 
@@ -37,7 +37,7 @@ Gateway exposes an importable `app.py` factory and a `__main__.py` process entry
 ### 工作站 GPU 镜像与依赖收敛（历史 2026-11-18 `v0.32.0` 拆分基线）
 
 > [!NOTE]
-> 以下 2026-11-18 实测基线记录的是 `v0.32.0` 单卡拆分与 `--target workstation-legacy`（`omni-api-engine:0.32.0-workstation` / `omni-api-llm:0.32.0` / `omni-api-images:klein4b`）的镜像与依赖收敛分析。当前默认 `--target workstation` 主线已升级为独立的四组服务镜像：`omni-api-llm:0.34.0`（`vllm/vllm-openai:v0.34.0`）、`omni-api-tts:qwen3-0.6b`（`pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime`）、`omni-api-asr:small-int8`（`python:3.12-slim`）和纯 CPU `omni-api-duplex:1.0`（`python:3.12-slim-bookworm`）。
+> 以下 2026-11-18 实测基线记录的是 `v0.32.0` 单卡拆分与 `--target workstation-legacy`（`omni-api-engine:0.32.0-workstation` / `omni-api-llm:0.32.0` / `omni-api-images:klein4b`）的镜像与依赖收敛分析。当前默认 `--target workstation` 主线使用独立的四组服务镜像：`omni-api-llm:qwen4`（`vllm/vllm-openai:qwen4`，`--target workstation-qwen38` 回退使用 `omni-api-llm:0.34.0`）、`omni-api-tts:qwen3-0.6b`（`pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime`）、`omni-api-asr:small-int8`（`python:3.12-slim`）和纯 CPU `omni-api-duplex:1.0`（`python:3.12-slim-bookworm`）。
 
 Omni、LLM 与 Klein 各自生成可独立发布的服务镜像。工作站 linux/amd64 的 LLM 使用固定 vLLM OpenAI 基座，另两项使用固定 vLLM-Omni 基座。逐层比较 registry manifest，文本基座的 **39 个有序层是 Omni 基座 45 层的完整前缀**。共享部分压缩大小为 9,205,725,001 B，Omni 增量为 749,244,900 B。同一平台和 Docker 内容存储可复用这些块；单独部署 LLM 也可省去 Omni 增量。模型卷、编译缓存及跨机器的独立镜像存储另计。固定摘要见 [LLM Dockerfile](../services/llm/Dockerfile) 和 [工作站清单](../deploy/compose/workstation.yml)。
 
@@ -60,11 +60,11 @@ Omni、LLM 与 Klein 各自生成可独立发布的服务镜像。工作站 linu
 `deploy/compose/` contains the base stack and composable hardware/service layers. `tools/compose.py` selects supported combinations and passes an explicit repository project directory and environment file to Docker Compose. The Compose project remains `tuber-omni-infra`, preserving existing named volumes.
 
 The default `--target workstation` profile implements the Personal-Agent-First Dual-3090 layout:
-- `llm-engine` (`ukisai/Swift-1.5-Qwen3.8-27b-INT4@81a28ee75eb1cd469f209813a368a79a7e3db3bc` on `vllm/vllm-openai:v0.34.0`, image `omni-api-llm:0.34.0`; rollback base `RedHatAI/Qwen3.8-27B-INT4@71dface38d4cbfa34121f1d446d4a0fa1025f13c`) spans GPU 0 and GPU 1 (`TP=2`, `gpu_memory_utilization=0.80`, `MTP=3`, `262144` context, `8` seqs).
+- `llm-engine` (`Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE@ee8dacf40c7a45f43a4ede1843499e99cbfb09b1` on `vllm/vllm-openai:qwen4`, image `omni-api-llm:qwen4`) spans GPU 0 and GPU 1 (`TP=2`, `gpu_memory_utilization=0.80`, `fp8` KV, `bf16` indexer KV, `engram disk_offload=1`, `disable_custom_all_reduce=1`, `trust_remote_code=1`, `MTP=1` with `index_share=1`, `262144` context, `8` seqs).
 - `omni-tts` (`Qwen/Qwen3-TTS-12Hz-0.6B-Base@5d83992436eae1d760afd27aff78a71d676296fc`) resides on GPU 1 (`TTS_GPU_DEVICE=1`), or runs CPU-only via `TTS_BACKEND=genie`.
-- `omni-engine` (`omni-api-duplex:1.0`, Silero VAD ONNX `@e71cae966052b992a7eca6b17738916ce0eca4ec`) and `omni-asr` (`faster-whisper` `small` `int8`) run on CPU (0 MiB VRAM).
+- `omni-engine` (`omni-api-duplex:1.0`, model `omni-duplex`, Silero VAD ONNX `@e71cae966052b992a7eca6b17738916ce0eca4ec`) and `omni-asr` (`faster-whisper` `small` `int8`) run on CPU (0 MiB VRAM).
 - Optional `--images` places Klein 4B on GPU 0 (`IMAGE_GPU_DEVICE=0`, away from `omni-tts` on GPU 1) and coordinates TP=2 KV release / weight offload via `gpu-switch`.
-- `--target workstation-legacy` keeps the prior single-GPU `Qwen3.5-9B + MiniCPM-o-4_5` layout intact for one-command rollback. [Workstation deployment](deployment/workstation.md)
+- `--target workstation-qwen38` rolls back in one command to `ukisai/Swift-1.5-Qwen3.8-27b-INT4@81a28ee75eb1cd469f209813a368a79a7e3db3bc` on `vllm/vllm-openai:v0.34.0` (`omni-api-llm:0.34.0`, `MTP=3`), and `--target workstation-legacy` keeps the prior single-GPU `Qwen3.5-9B + MiniCPM-o-4_5` layout intact. [Workstation deployment](deployment/workstation.md)
 
 The optional image overlay exposes caller-owned jobs through the gateway. In the colocated profile its coordinator drains LLM generation, releases KV or offloads LLM weights across TP=2 (`OMNI_IMAGE_LLM_SLEEP_STRATEGY=auto`), grants the image worker one GPU lease, and restores LLM admission after the worker has drained. A dedicated image worker has its own device allocation and accepts private HTTP calls from the gateway. The gateway owns the job queue and results in both modes.
 
