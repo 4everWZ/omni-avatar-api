@@ -12,7 +12,8 @@ TARGETS = {
     'gateway': ('gateway-node',),
     'images': ('image-node',),
     'llm': ('llm', 'llm-endpoint'),
-    'workstation': ('base', 'workstation', 'llm', 'inference', 'asr', 'llm-tp2', 'tts', 'omni-duplex'),
+    'workstation': ('base', 'workstation', 'llm', 'inference', 'asr', 'llm-tp2-qwen4', 'tts', 'omni-duplex'),
+    'workstation-qwen38': ('base', 'workstation', 'llm', 'inference', 'asr', 'llm-tp2', 'tts', 'omni-duplex'),
     'workstation-legacy': ('base', 'workstation', 'llm', 'inference'),
     'workstation-omni': ('base', 'workstation'),
     'workstation-bf16': ('base', 'workstation', 'workstation-bf16'),
@@ -25,7 +26,7 @@ def command(target, compose_args, *, images=False, remote_images=False, asr=Fals
             env_file=None):
     if target not in TARGETS:
         raise ValueError(f'Unknown deployment target: {target}')
-    if images and target not in ('workstation', 'workstation-legacy'):
+    if images and target not in ('workstation', 'workstation-qwen38', 'workstation-legacy'):
         raise ValueError('The images overlay requires a split workstation target')
     if images and remote_images:
         raise ValueError('Choose either shared or dedicated image placement')

@@ -30,7 +30,7 @@ class ReasoningBudgetPatchTests(unittest.TestCase):
             with self.subTest(missing=missing), self.assertRaises(RuntimeError):
                 verify_native(missing)
 
-    def test_main_handles_032_034_and_rejects_other_versions(self):
+    def test_main_handles_verified_versions_and_rejects_other_versions(self):
         class FakePackage:
             def __init__(self, version, protocol_path):
                 self.version = version
@@ -43,17 +43,21 @@ class ReasoningBudgetPatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             protocol = Path(folder) / 'protocol.py'
             native = 'class ResponsesRequest:\n    thinking_token_budget: ThinkingTokenBudget = None\n'
-            protocol.write_text(native)
-            with patch('services.llm.patches.patch_reasoning_budget.distribution',
-                       return_value=FakePackage('0.34.0+cu128', protocol)):
-                main()
-            self.assertEqual(protocol.read_text(), native)
+            for version in ('0.34.0+cu128', '0.1.dev26393+gf247de72b'):
+                with self.subTest(native_version=version):
+                    protocol.write_text(native)
+                    with patch('services.llm.patches.patch_reasoning_budget.distribution',
+                               return_value=FakePackage(version, protocol)):
+                        main()
+                    self.assertEqual(protocol.read_text(), native)
 
-            protocol.write_text('class ResponsesRequest:\n    pass\n')
-            with patch('services.llm.patches.patch_reasoning_budget.distribution',
-                       return_value=FakePackage('0.34.0', protocol)):
-                with self.assertRaises(RuntimeError):
-                    main()
+            for version in ('0.34.0', '0.1.dev26393'):
+                with self.subTest(missing_native_version=version):
+                    protocol.write_text('class ResponsesRequest:\n    pass\n')
+                    with patch('services.llm.patches.patch_reasoning_budget.distribution',
+                               return_value=FakePackage(version, protocol)):
+                        with self.assertRaises(RuntimeError):
+                            main()
 
             legacy = ('from vllm.sampling_params import (\n    SamplingParams,\n)\n'
                       'class ResponsesRequest:\n'
@@ -68,7 +72,9 @@ class ReasoningBudgetPatchTests(unittest.TestCase):
                 main()
             self.assertIn('thinking_token_budget: ThinkingTokenBudget = None', protocol.read_text())
 
-            with patch('services.llm.patches.patch_reasoning_budget.distribution',
-                       return_value=FakePackage('0.35.0', protocol)):
-                with self.assertRaises(RuntimeError):
-                    main()
+            for rejected in ('0.33.0', '0.35.0'):
+                with self.subTest(rejected_version=rejected):
+                    with patch('services.llm.patches.patch_reasoning_budget.distribution',
+                               return_value=FakePackage(rejected, protocol)):
+                        with self.assertRaises(RuntimeError):
+                            main()

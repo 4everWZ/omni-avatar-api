@@ -29,11 +29,11 @@ def verify_native(source):
 def main():
     package = distribution('vllm')
     version = package.version.split('+', 1)[0]
-    if version not in ('0.32.0', '0.34.0'):
+    if version not in ('0.32.0', '0.34.0', '0.1.dev26393'):
         raise RuntimeError('Recheck reasoning budgets against this vLLM version')
     path = package.locate_file('vllm/entrypoints/openai/responses/protocol.py')
     source = path.read_text()
-    if version == '0.34.0':
+    if version in ('0.34.0', '0.1.dev26393'):
         verify_native(source)
         return
     result = patch_source(source)

@@ -231,6 +231,7 @@ def _env_capture_sizes(default='1,2,4'):
 
 
 def _speculative_config():
+    mtp_index_share = _env_flag('LLM_MTP_INDEX_SHARE', '0')
     spec_method = os.environ.get('LLM_SPECULATIVE_METHOD', '').strip()
     if not spec_method:
         spec_method = 'mtp' if _env_flag('LLM_ENABLE_MTP', '0') else 'none'
@@ -240,10 +241,13 @@ def _speculative_config():
     if spec_method == 'none':
         return None
     if spec_method == 'mtp':
-        return {
+        config = {
             'method': 'mtp',
             'num_speculative_tokens': _env_int('LLM_MTP_NUM_SPECULATIVE_TOKENS', 3),
         }
+        if mtp_index_share:
+            config['index_share_for_mtp_iteration'] = True
+        return config
 
     draft = draft_location()
     if draft is None:
@@ -295,6 +299,12 @@ def serve(model, revision, path):
     prefix_caching = _env_flag('LLM_ENABLE_PREFIX_CACHING', '0')
     spec_config = _speculative_config()
     enable_lora = _env_flag('LLM_ENABLE_LORA', '0')
+    engram_disk_offload = _env_flag('LLM_ENGRAM_DISK_OFFLOAD', '0')
+    indexer_kv_dtype = os.environ.get('LLM_ATTENTION_INDEXER_KV_DTYPE', '').strip()
+    if indexer_kv_dtype and indexer_kv_dtype not in ('auto', 'bf16', 'fp8', 'fp8_e4m3'):
+        raise ValueError("LLM_ATTENTION_INDEXER_KV_DTYPE must be '', 'auto', 'bf16', 'fp8', or 'fp8_e4m3'")
+    disable_custom_all_reduce = _env_flag('LLM_DISABLE_CUSTOM_ALL_REDUCE', '0')
+    trust_remote_code = _env_flag('LLM_TRUST_REMOTE_CODE', '0')
 
     command = [
         sys.executable, '-m', 'vllm.entrypoints.openai.api_server',
@@ -309,8 +319,12 @@ def serve(model, revision, path):
             'cudagraph_capture_sizes': capture_sizes,
         }),
     ]
+    if trust_remote_code:
+        command.append('--trust-remote-code')
     if tp_size > 1:
         command.extend(['--tensor-parallel-size', str(tp_size)])
+    if disable_custom_all_reduce:
+        command.append('--disable-custom-all-reduce')
     if not async_scheduling:
         command.append('--no-async-scheduling')
     command.append('--enable-prefix-caching' if prefix_caching else '--no-enable-prefix-caching')
@@ -339,6 +353,10 @@ def serve(model, revision, path):
         command.extend(['--enable-auto-tool-choice', '--tool-call-parser', tool_call_parser])
     if structured_backend := os.environ.get('LLM_STRUCTURED_OUTPUTS_BACKEND', '').strip():
         command.extend(['--structured-outputs-config', json.dumps({'backend': structured_backend})])
+    if engram_disk_offload:
+        command.extend(['--engram-config', json.dumps({'disk_offload': True})])
+    if indexer_kv_dtype:
+        command.extend(['--attention-config', json.dumps({'indexer_kv_dtype': indexer_kv_dtype})])
     if spec_config is not None:
         command.extend(['--speculative-config', json.dumps(spec_config)])
     if enable_lora:

@@ -77,6 +77,10 @@ class InferenceAdmissionTests(unittest.TestCase):
         self.assertNotIn('--tensor-parallel-size', command)
         self.assertNotIn('--speculative-config', command)
         self.assertNotIn('--enable-lora', command)
+        self.assertNotIn('--engram-config', command)
+        self.assertNotIn('--attention-config', command)
+        self.assertNotIn('--disable-custom-all-reduce', command)
+        self.assertNotIn('--trust-remote-code', command)
         config = json.loads(command[command.index('--compilation-config') + 1])
         self.assertEqual(config['cudagraph_mode'], 'FULL_DECODE_ONLY')
         self.assertEqual(config['cudagraph_capture_sizes'], [1, 2, 4])
@@ -187,10 +191,67 @@ class InferenceAdmissionTests(unittest.TestCase):
             {'LLM_ENABLE_LORA': '2'},
             {'LLM_ENABLE_LORA': '1', 'LLM_MAX_LORAS': '0'},
             {'LLM_ENABLE_LORA': '1', 'LLM_MAX_LORA_RANK': '0'},
+            {'LLM_MTP_INDEX_SHARE': '2'},
+            {'LLM_ENGRAM_DISK_OFFLOAD': 'true'},
+            {'LLM_ATTENTION_INDEXER_KV_DTYPE': 'int8'},
+            {'LLM_ATTENTION_INDEXER_KV_DTYPE': 'float16'},
+            {'LLM_DISABLE_CUSTOM_ALL_REDUCE': 'yes'},
+            {'LLM_TRUST_REMOTE_CODE': '2'},
         ]
         for env in invalid_envs:
             with self.subTest(env=env), self.assertRaises(ValueError):
                 self.launch(env)
+
+    def test_qwen4_engram_attention_mtp_index_share_all_reduce_and_remote_code_flags(self):
+        command = self.launch({
+            'LLM_TENSOR_PARALLEL_SIZE': '2',
+            'LLM_SPECULATIVE_METHOD': 'mtp',
+            'LLM_MTP_NUM_SPECULATIVE_TOKENS': '1',
+            'LLM_MTP_INDEX_SHARE': '1',
+            'LLM_ENGRAM_DISK_OFFLOAD': '1',
+            'LLM_ATTENTION_INDEXER_KV_DTYPE': 'bf16',
+            'LLM_DISABLE_CUSTOM_ALL_REDUCE': '1',
+            'LLM_TRUST_REMOTE_CODE': '1',
+            'LLM_REASONING_PARSER': 'qwen4',
+            'LLM_TOOL_CALL_PARSER': 'qwen4',
+        })
+        self.assertIn('--disable-custom-all-reduce', command)
+        self.assertIn('--trust-remote-code', command)
+        self.assertEqual(
+            json.loads(command[command.index('--engram-config') + 1]),
+            {'disk_offload': True},
+        )
+        self.assertEqual(
+            json.loads(command[command.index('--attention-config') + 1]),
+            {'indexer_kv_dtype': 'bf16'},
+        )
+        self.assertEqual(
+            json.loads(command[command.index('--speculative-config') + 1]),
+            {'method': 'mtp', 'num_speculative_tokens': 1, 'index_share_for_mtp_iteration': True},
+        )
+        self.assertEqual(command[command.index('--reasoning-parser') + 1], 'qwen4')
+        self.assertEqual(command[command.index('--tool-call-parser') + 1], 'qwen4')
+
+        for dtype in ('auto', 'bf16', 'fp8', 'fp8_e4m3'):
+            with self.subTest(indexer_kv_dtype=dtype):
+                cmd = self.launch({'LLM_ATTENTION_INDEXER_KV_DTYPE': dtype})
+                self.assertEqual(
+                    json.loads(cmd[cmd.index('--attention-config') + 1]),
+                    {'indexer_kv_dtype': dtype},
+                )
+
+        no_mtp = self.launch({'LLM_SPECULATIVE_METHOD': 'none', 'LLM_MTP_INDEX_SHARE': '1'})
+        self.assertNotIn('--speculative-config', no_mtp)
+
+        explicit_off = self.launch({
+            'LLM_MTP_INDEX_SHARE': '0',
+            'LLM_ENGRAM_DISK_OFFLOAD': '0',
+            'LLM_ATTENTION_INDEXER_KV_DTYPE': '   ',
+            'LLM_DISABLE_CUSTOM_ALL_REDUCE': '0',
+            'LLM_TRUST_REMOTE_CODE': '0',
+        })
+        for flag in ('--engram-config', '--attention-config', '--disable-custom-all-reduce', '--trust-remote-code'):
+            self.assertNotIn(flag, explicit_off)
 
     def test_validate_supports_sharded_and_single_file_checkpoints(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -223,7 +284,7 @@ class InferenceAdmissionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             patch_api_source('def attach_router(app):\n    pass\n')
 
-    def test_admission_patch_version_guard_accepts_032_and_034_only(self):
+    def test_admission_patch_version_guard_accepts_verified_versions_only(self):
         class FakePackage:
             def __init__(self, version, root):
                 self.version = version
@@ -232,7 +293,7 @@ class InferenceAdmissionTests(unittest.TestCase):
             def locate_file(self, relative):
                 return self.root / relative
 
-        for version in ('0.32.0', '0.34.0+cu128'):
+        for version in ('0.32.0', '0.34.0+cu128', '0.1.dev26393+gf247de72b'):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 api_router = root / 'vllm/entrypoints/openai/responses/api_router.py'
