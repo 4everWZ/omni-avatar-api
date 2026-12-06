@@ -8,8 +8,8 @@ from typing import Mapping
 
 DEFAULT_VAD_MODEL_ID = "onnx-community/silero-vad"
 DEFAULT_VAD_CHECKPOINT = "e71cae966052b992a7eca6b17738916ce0eca4ec"
-DEFAULT_OMNI_MODEL_ID = "omni-duplex-qwen38"
-DEFAULT_MAX_MODEL_LEN = 131072
+DEFAULT_OMNI_MODEL_ID = "omni-duplex"
+DEFAULT_MAX_MODEL_LEN = 262144
 READY_MARKER = ".snapshot-ready"
 ONNX_REL_PATH = Path("onnx") / "model.onnx"
 ALLOW_PATTERNS = ["onnx/model.onnx", "onnx/model_int8.onnx", "README.md"]

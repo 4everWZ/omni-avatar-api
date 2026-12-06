@@ -23,9 +23,12 @@ from services.omni.app import create_app
 from services.omni.chunker import SentenceChunker
 from services.omni.duplex import DuplexConfig
 from services.omni.model import (
+    DEFAULT_MAX_MODEL_LEN,
+    DEFAULT_OMNI_MODEL_ID,
     DEFAULT_VAD_CHECKPOINT,
     DEFAULT_VAD_MODEL_ID,
     fetch,
+    omni_identity,
     require_ready,
     vad_location,
     validate_sha40,
@@ -83,6 +86,19 @@ class ModelSnapshotTest(unittest.TestCase):
             self.assertTrue(onnx_path.is_file())
             self.assertEqual((path / ".snapshot-ready").read_text(encoding="utf-8"), f"{model_id}@{rev}\n")
             self.assertEqual(require_ready(model_id, rev, path), onnx_path)
+
+    def test_omni_identity_and_duplex_config_defaults(self):
+        with patch.dict(os.environ, {}, clear=True):
+            model_id, checkpoint, max_model_len = omni_identity()
+        self.assertEqual(DEFAULT_OMNI_MODEL_ID, "omni-duplex")
+        self.assertEqual(DEFAULT_MAX_MODEL_LEN, 262144)
+        self.assertEqual(model_id, "omni-duplex")
+        self.assertEqual(checkpoint, DEFAULT_VAD_CHECKPOINT)
+        self.assertEqual(max_model_len, 262144)
+
+        cfg = DuplexConfig()
+        self.assertEqual(cfg.model_id, "omni-duplex")
+        self.assertEqual(cfg.max_model_len, 262144)
 
 
 class ChunkerTest(unittest.TestCase):
@@ -304,9 +320,9 @@ class OmniDuplexServerTest(unittest.IsolatedAsyncioTestCase):
         tts_url = await self.serve(tts_app)
 
         self.config = DuplexConfig(
-            model_id="omni-duplex-qwen38",
+            model_id="omni-duplex",
             checkpoint=VALID_SHA,
-            max_model_len=131072,
+            max_model_len=262144,
             asr_url=asr_url,
             asr_token="asr-secret",
             tts_url=tts_url,
@@ -352,9 +368,9 @@ class OmniDuplexServerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await resp.json(), {"version": "omni-duplex 1.0"})
         async with self.client.get("/v1/models") as resp:
             data = await resp.json()
-            self.assertEqual(data["data"][0]["id"], "omni-duplex-qwen38")
+            self.assertEqual(data["data"][0]["id"], "omni-duplex")
             self.assertEqual(data["data"][0]["root"], f"/models/{VALID_SHA}")
-            self.assertEqual(data["data"][0]["max_model_len"], 131072)
+            self.assertEqual(data["data"][0]["max_model_len"], 262144)
 
         # Authenticated app leaves /livez & /health open, protects /v1/*
         authed_url = await self.serve(create_app(self.config, engine_token="eng-secret", workstation_cap=1))

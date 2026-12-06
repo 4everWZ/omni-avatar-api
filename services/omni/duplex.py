@@ -30,9 +30,9 @@ DEFAULT_INSTRUCTIONS = (
 class DuplexConfig:
     """Upstream worker URLs, credentials, and session limits for omni-engine."""
 
-    model_id: str = "omni-duplex-qwen38"
+    model_id: str = "omni-duplex"
     checkpoint: str = ""
-    max_model_len: int = 131072
+    max_model_len: int = 262144
     asr_url: str = ""
     asr_token: str = ""
     asr_timeout: float = 60.0
