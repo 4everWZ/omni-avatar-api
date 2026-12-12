@@ -83,14 +83,16 @@ class ComposeEntrypointTests(unittest.TestCase):
             'LLM_LORA_NAME: ${LLM_TP2_LORA_NAME:-}',
             'LLM_LORA_REPO_ID: ${LLM_TP2_LORA_REPO_ID:-}',
             'LLM_LORA_CHECKPOINT: ${LLM_TP2_LORA_CHECKPOINT:-}',
+            'LLM_GPU_MEMORY_UTILIZATION: ${LLM_TP2_GPU_MEMORY_UTILIZATION:-0.70}',
             'LLM_KV_CACHE_DTYPE: ${LLM_TP2_KV_CACHE_DTYPE:-fp8}',
             'LLM_ATTENTION_INDEXER_KV_DTYPE: ${LLM_TP2_INDEXER_KV_DTYPE:-bf16}',
             'LLM_ENGRAM_DISK_OFFLOAD: ${LLM_TP2_ENGRAM_DISK_OFFLOAD:-1}',
             'LLM_DISABLE_CUSTOM_ALL_REDUCE: ${LLM_TP2_DISABLE_CUSTOM_ALL_REDUCE:-1}',
             'LLM_TRUST_REMOTE_CODE: ${LLM_TP2_TRUST_REMOTE_CODE:-1}',
-            'LLM_MAX_MODEL_LEN: ${LLM_TP2_MAX_MODEL_LEN:-262144}',
-            'LLM_MAX_NUM_SEQS: ${LLM_TP2_MAX_NUM_SEQS:-8}',
-            'LLM_MAX_NUM_BATCHED_TOKENS: ${LLM_TP2_MAX_NUM_BATCHED_TOKENS:-4096}',
+            'LLM_MAX_MODEL_LEN: ${LLM_TP2_MAX_MODEL_LEN:-131072}',
+            'LLM_MAX_NUM_SEQS: ${LLM_TP2_MAX_NUM_SEQS:-4}',
+            'LLM_MAX_NUM_BATCHED_TOKENS: ${LLM_TP2_MAX_NUM_BATCHED_TOKENS:-2048}',
+            'LLM_CUDAGRAPH_CAPTURE_SIZES: ${LLM_TP2_CUDAGRAPH_CAPTURE_SIZES:-1,2,4}',
             'LLM_SPECULATIVE_METHOD: ${LLM_TP2_SPECULATIVE_METHOD:-mtp}',
             'LLM_ENABLE_MTP: ${LLM_TP2_ENABLE_MTP:-1}',
             'LLM_MTP_NUM_SPECULATIVE_TOKENS: ${LLM_TP2_MTP_NUM_SPECULATIVE_TOKENS:-1}',
@@ -98,9 +100,10 @@ class ComposeEntrypointTests(unittest.TestCase):
             'LLM_REASONING_PARSER: ${LLM_TP2_REASONING_PARSER:-qwen4}',
             'LLM_TOOL_CALL_PARSER: ${LLM_TP2_TOOL_CALL_PARSER:-qwen4}',
             'LLM_STRUCTURED_OUTPUTS_BACKEND: ${LLM_TP2_STRUCTURED_OUTPUTS_BACKEND:-xgrammar}',
-            'VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: ${LLM_TP2_INDEXER_MAX_LOGITS_MB:-256}',
+            'VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: ${LLM_TP2_INDEXER_MAX_LOGITS_MB:-128}',
             'LLM_ENGINE_VERSION: vLLM 0.1.dev26393 (qwen4)',
-            'LLM_TOKEN_BUDGET: ${LLM_TP2_TOKEN_BUDGET:-262144}',
+            'LLM_MAX_NUM_SEQS: ${LLM_TP2_MAX_NUM_SEQS:-4}',
+            'LLM_TOKEN_BUDGET: ${LLM_TP2_TOKEN_BUDGET:-131072}',
             'LLM_DEFAULT_THINKING_TOKEN_BUDGET: ${LLM_DEFAULT_THINKING_TOKEN_BUDGET:-16384}',
             'LLM_EXTRA_MODEL_ALIASES: ${LLM_TP2_EXTRA_MODEL_ALIASES:-}',
             '- ${OMNI_MODEL_DATA:-./data/models}:/models:ro',
@@ -137,7 +140,9 @@ class ComposeEntrypointTests(unittest.TestCase):
         duplex_text = (COMPOSE / 'omni-duplex.yml').read_text(encoding='utf-8')
         self.assertIn('OMNI_MODEL_ID: ${OMNI_DUPLEX_MODEL_ID:-omni-duplex}', duplex_text)
         self.assertIn('OMNI_LLM_MODEL: ${OMNI_DUPLEX_LLM_MODEL:-llm-default}', duplex_text)
-        self.assertIn('OMNI_MAX_MODEL_LEN: ${LLM_TP2_MAX_MODEL_LEN:-262144}', duplex_text)
+        self.assertIn('OMNI_MAX_MODEL_LEN: ${LLM_TP2_MAX_MODEL_LEN:-131072}', duplex_text)
+        tts_text = (COMPOSE / 'tts.yml').read_text(encoding='utf-8')
+        self.assertIn('device_ids: ["${TTS_GPU_DEVICE:-0}"]', tts_text)
 
         env_text = (ROOT / '.env.example').read_text(encoding='utf-8')
         self.assertNotIn('LLM_QWEN4_', env_text)
@@ -152,20 +157,21 @@ class ComposeEntrypointTests(unittest.TestCase):
 
         expected_env = {
             'OMNI_NETWORK': 'omni-api',
+            'TTS_GPU_DEVICE': '0',
             'LLM_TP2_MODEL_ID': 'Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE',
             'LLM_TP2_CHECKPOINT': 'ee8dacf40c7a45f43a4ede1843499e99cbfb09b1',
-            'LLM_TP2_GPU_MEMORY_UTILIZATION': '0.80',
+            'LLM_TP2_GPU_MEMORY_UTILIZATION': '0.70',
             'LLM_TP2_KV_CACHE_BYTES': '',
             'LLM_TP2_KV_CACHE_DTYPE': 'fp8',
             'LLM_TP2_INDEXER_KV_DTYPE': 'bf16',
             'LLM_TP2_ENGRAM_DISK_OFFLOAD': '1',
             'LLM_TP2_DISABLE_CUSTOM_ALL_REDUCE': '1',
             'LLM_TP2_TRUST_REMOTE_CODE': '1',
-            'LLM_TP2_MAX_MODEL_LEN': '262144',
-            'LLM_TP2_MAX_NUM_SEQS': '8',
-            'LLM_TP2_MAX_NUM_BATCHED_TOKENS': '4096',
+            'LLM_TP2_MAX_MODEL_LEN': '131072',
+            'LLM_TP2_MAX_NUM_SEQS': '4',
+            'LLM_TP2_MAX_NUM_BATCHED_TOKENS': '2048',
             'LLM_TP2_COMPILATION_MODE': '0',
-            'LLM_TP2_CUDAGRAPH_CAPTURE_SIZES': '1,2,4,8,16,32',
+            'LLM_TP2_CUDAGRAPH_CAPTURE_SIZES': '1,2,4',
             'LLM_TP2_ASYNC_SCHEDULING': '1',
             'LLM_TP2_ENABLE_PREFIX_CACHING': '1',
             'LLM_TP2_MAMBA_CACHE_MODE': '',
@@ -189,8 +195,8 @@ class ComposeEntrypointTests(unittest.TestCase):
             'LLM_TP2_REASONING_PARSER': 'qwen4',
             'LLM_TP2_TOOL_CALL_PARSER': 'qwen4',
             'LLM_TP2_STRUCTURED_OUTPUTS_BACKEND': 'xgrammar',
-            'LLM_TP2_INDEXER_MAX_LOGITS_MB': '256',
-            'LLM_TP2_TOKEN_BUDGET': '262144',
+            'LLM_TP2_INDEXER_MAX_LOGITS_MB': '128',
+            'LLM_TP2_TOKEN_BUDGET': '131072',
             'OMNI_DUPLEX_MODEL_ID': 'omni-duplex',
             'OMNI_DUPLEX_LLM_MODEL': 'llm-default',
         }

@@ -23,7 +23,7 @@ services:
     runtime: nvidia
     gpus:
       - driver: nvidia
-        device_ids: ["${TTS_GPU_DEVICE:-1}"]
+        device_ids: ["${TTS_GPU_DEVICE:-0}"]
     command: [serve]
     environment:
       <<: *tts
