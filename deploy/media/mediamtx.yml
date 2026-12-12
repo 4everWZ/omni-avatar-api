@@ -1,11 +1,11 @@
 authMethod: internal
 authInternalUsers:
-  - user: tuber-publisher
+  - user: omni-publisher
     pass: unused-compose-required
     permissions:
       - action: publish
         path: program
-  - user: tuber-viewer
+  - user: omni-viewer
     pass: unused-compose-required
     permissions:
       - action: read

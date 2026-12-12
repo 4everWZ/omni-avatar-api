@@ -11,8 +11,8 @@ services:
     environment:
       <<: *bf16-model
       OMNI_EXPECTED_QUANTIZATION: none
-      OMNI_DEPLOY_CONFIG: /opt/tuber-omni/configs/minicpmo-workstation-bf16.yaml
+      OMNI_DEPLOY_CONFIG: /opt/omni-engine/configs/minicpmo-workstation-bf16.yaml
     volumes:
-      - ./services/inference/configs/minicpmo-workstation-bf16.yaml:/opt/tuber-omni/configs/minicpmo-workstation-bf16.yaml:ro
+      - ./services/inference/configs/minicpmo-workstation-bf16.yaml:/opt/omni-engine/configs/minicpmo-workstation-bf16.yaml:ro
   omni-gateway:
     environment: *bf16-model

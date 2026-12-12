@@ -7,7 +7,7 @@ x-tts: &tts
 services:
   tts-model-fetch:
     profiles: [assets]
-    image: omni-api-tts:qwen3-0.6b
+    image: omni-api-tts
     pull_policy: never
     command: [fetch]
     environment: *tts
@@ -17,7 +17,7 @@ services:
 
   omni-tts:
     build: ./services/tts
-    image: omni-api-tts:qwen3-0.6b
+    image: omni-api-tts
     restart: unless-stopped
     init: true
     runtime: nvidia

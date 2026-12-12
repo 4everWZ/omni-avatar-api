@@ -2,14 +2,14 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A self-hosted gateway for CPU-engineered full-duplex voice and vision (`omni-duplex` + `Qwen3-TTS` + `faster-whisper` ASR), dual-GPU `TP=2` `Qwen4-35B-A3B` W4A16-FP8PLE long-context inference (`vLLM 0.1.dev26393`), and optional FLUX.2-klein image generation (`--target workstation-qwen38` retains `Swift-1.5-Qwen3.8-27b-INT4` TP=2 rollback, and `--target workstation-legacy` retains single-GPU MiniCPM-o + Qwen3.5-9B rollback).
+A self-hosted gateway for CPU-engineered full-duplex voice and vision (`omni-duplex` + `Qwen3-TTS` + `faster-whisper` ASR), dual-GPU `TP=2` `Qwen4-35B-A3B` W4A16-FP8PLE long-context inference (`vLLM 0.1.dev26393`), and optional FLUX.2-klein image generation (`--target workstation-legacy` retains single-GPU MiniCPM-o + Qwen3.5-9B rollback).
 
 Applications own their users, conversation memory, agent orchestration and tool execution. This repository provides the inference and media services those applications call.
 
 ## Features
 
 - **Real-time multimodal assistant:** CPU `omni-duplex` (`omni-engine` with Silero VAD ONNX, `OMNI_DUPLEX_CAP=4`) orchestrating `omni-asr` (`faster-whisper` `small` `int8`), `llm-engine` (`llm-default`, 262K window), and GPU 1 `Qwen3-TTS-12Hz-0.6B-Base` (`omni-tts`) for Chat Completions, full-duplex Realtime WebSocket, and verified reference-voice speech synthesis (`--target workstation-legacy` preserves MiniCPM-o 8K native duplex).
-- **Long-context inference:** `Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE` (`TP=2` across dual 3090s on `vllm/vllm-openai:qwen4`, `MTP=1` with `index_share=1`, `fp8` KV, `engram disk_offload=1`) with a `262144` per-request context window, up to `8` generation sequences under `LLM_QWEN4_TOKEN_BUDGET=262144`, `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`, `xgrammar` + gateway `schema_compat` sanitizer, Responses, incremental SSE, structured output, function-call output, and optional LoRA `LLM_EXTRA_MODEL_ALIASES`. Chat Completions remains available for compatible clients.
+- **Long-context inference:** `Tech2wild/Qwen4-35B-A3B-W4A16-FP8PLE` (`TP=2` across dual 3090s on `vllm/vllm-openai:qwen4`, `MTP=1` with `index_share=1`, `fp8` KV, `engram disk_offload=1`) with a `262144` per-request context window, up to `8` generation sequences under `LLM_TP2_TOKEN_BUDGET=262144`, `LLM_DEFAULT_THINKING_TOKEN_BUDGET=16384`, `xgrammar` + gateway `schema_compat` sanitizer, Responses, incremental SSE, structured output, function-call output, and optional LoRA `LLM_EXTRA_MODEL_ALIASES`. Chat Completions remains available for compatible clients.
 - **Image generation** accepts text prompts and optional reference images. The optional Klein 4B worker runs on GPU 0 (`IMAGE_GPU_DEVICE=0`, away from `omni-tts` on GPU 1) with automatic TP=2 KV release / weight offload, or on a dedicated node.
 - **Shared infrastructure:** per-application bearer credentials, independent backend admission, bounded queues, cancellation and caller-owned response continuation.
 - **Pinned deployments:** model revisions and inference images are fixed; model downloads are separate from offline serving.
@@ -25,7 +25,7 @@ Applications own their users, conversation memory, agent orchestration and tool 
 | ASR worker (`omni-asr`) | Pure-CPU `faster-whisper` (`small` `int8`) offline transcription for `/v1/audio/transcriptions`, speech verification and duplex turns. |
 | Klein image worker (optional) | Generates 1024×1024 PNGs on GPU 0 (draining TP=2 LLM KV/weights as needed) or on a dedicated node. |
 
-The validated workstation layout uses **two RTX 3090s**: `llm-engine` spans GPU 0 + GPU 1 (`TP=2`); `omni-tts` sits on GPU 1; `omni-engine` and `omni-asr` run on CPU (0 MiB VRAM); optional Klein images run on GPU 0. `--target workstation-qwen38`, `--target workstation-legacy`, and AGX Orin profiles provide rollback and edge hardware evaluation paths. See [architecture](docs/architecture.md) and [deployment profiles](docs/deployment/workstation.md).
+The validated workstation layout uses **two RTX 3090s**: `llm-engine` spans GPU 0 + GPU 1 (`TP=2`); `omni-tts` sits on GPU 1; `omni-engine` and `omni-asr` run on CPU (0 MiB VRAM); optional Klein images run on GPU 0. `--target workstation-legacy` and AGX Orin profiles provide rollback and edge hardware evaluation paths. See [architecture](docs/architecture.md) and [deployment profiles](docs/deployment/workstation.md).
 
 ## Quick start
 
@@ -42,7 +42,7 @@ Set **different random values** for `OMNI_GATEWAY_TOKEN`, `OMNI_GATEWAY_ADMIN_TO
 Create the shared application network once, then build, download and start:
 
 ```sh
-docker network create tuber-omni
+docker network create omni-api
 python tools/compose.py -- build llm-engine omni-tts omni-asr omni-engine omni-gateway
 python tools/compose.py -- --profile assets run --rm llm-model-fetch
 python tools/compose.py -- --profile assets run --rm tts-model-fetch
@@ -50,7 +50,7 @@ python tools/compose.py -- --profile assets run --rm vad-model-fetch
 python tools/compose.py -- up -d --wait
 ```
 
-For Qwen3.8 TP=2 rollback use `--target workstation-qwen38`; for legacy single-GPU rollback use `--target workstation-legacy`; for independent nodes, the Compose entrypoint supports `--target gateway|omni|llm|images` (select one). Configure private endpoints and device placement in the [workstation guide](docs/deployment/workstation.md).
+For legacy single-GPU rollback use `--target workstation-legacy`; for independent nodes, the Compose entrypoint supports `--target gateway|omni|llm|images` (select one). Configure private endpoints and device placement in the [workstation guide](docs/deployment/workstation.md).
 
 The default stack includes `llm-engine` (`TP=2`), `omni-tts`, `omni-asr`, `omni-engine` (CPU duplex) and `omni-gateway`. The API listens on **`http://127.0.0.1:8000`**. The browser demo is served at `/`. Remote microphone and screen capture need a trusted browser context.
 

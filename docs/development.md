@@ -30,7 +30,7 @@ INT4 layout/reference tests additionally need PyTorch. Run them in the pinned in
 
 ```sh
 docker run --rm --entrypoint python3 -v "$PWD:/work:ro" -w /work \
-  omni-api-engine:0.32.0-workstation \
+  omni-api-engine \
   -B -m unittest services.inference.tests.test_minicpmo_int4_window -v
 ```
 

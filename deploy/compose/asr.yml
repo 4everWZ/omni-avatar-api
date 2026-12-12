@@ -2,7 +2,7 @@
 services:
   omni-asr:
     build: ./services/asr
-    image: omni-api-asr:small-int8
+    image: omni-api-asr
     restart: unless-stopped
     init: true
     environment:

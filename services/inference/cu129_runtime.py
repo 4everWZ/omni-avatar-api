@@ -36,7 +36,7 @@ def verify_build(before_path):
 
 
 def verify_runtime():
-    compat = Path("/opt/tuber-cuda-compat").resolve(strict=True)
+    compat = Path("/opt/omni-cuda-compat").resolve(strict=True)
     libcuda = (compat / "libcuda.so.1").resolve(strict=True)
     if not libcuda.is_relative_to(compat):
         raise RuntimeError("Tegra libcuda must resolve inside the read-only compatibility mount")

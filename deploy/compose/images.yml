@@ -2,7 +2,7 @@
 services:
   image-model-fetch:
     profiles: [assets]
-    image: omni-api-images:klein4b
+    image: omni-api-images
     pull_policy: never
     command: [fetch]
     user: ${OMNI_IMAGE_FETCH_USER:-10001:10001}
@@ -12,7 +12,7 @@ services:
 
   omni-images:
     build: ./services/images
-    image: omni-api-images:klein4b
+    image: omni-api-images
     restart: unless-stopped
     init: true
     runtime: nvidia

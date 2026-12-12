@@ -5,7 +5,7 @@ x-llm: &llm
 services:
   llm-model-fetch:
     profiles: [assets]
-    image: ${LLM_IMAGE:-omni-api-llm:0.32.0}
+    image: ${LLM_IMAGE:-omni-api-llm}
     pull_policy: never
     command: [python3, /opt/llm/llm.py, fetch]
     environment: *llm
@@ -14,7 +14,7 @@ services:
 
   llm-engine:
     build: ./services/llm
-    image: ${LLM_IMAGE:-omni-api-llm:0.32.0}
+    image: ${LLM_IMAGE:-omni-api-llm}
     pull_policy: never
     restart: unless-stopped
     init: true

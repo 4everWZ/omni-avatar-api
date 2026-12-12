@@ -5,9 +5,9 @@ x-model: &model
 services:
   model-fetch:
     profiles: [assets]
-    image: ${OMNI_IMAGE:-omni-api-engine:0.32.0-workstation}
+    image: ${OMNI_IMAGE:-omni-api-engine}
     pull_policy: never
-    command: [python3, /opt/tuber-omni/model.py, fetch]
+    command: [python3, /opt/omni-engine/model.py, fetch]
     environment: *model
     volumes:
       - ${OMNI_MODEL_DATA:-./data/models}:/models
@@ -17,7 +17,7 @@ services:
       args:
         OMNI_BASE_IMAGE: vllm/vllm-omni:v0.32.0-x86_64@sha256:6b44ee504a0dc3a21eacf72e7dc5da318b7bcc8ed0e349dc928e67278414430c
     platform: linux/amd64
-    image: ${OMNI_IMAGE:-omni-api-engine:0.32.0-workstation}
+    image: ${OMNI_IMAGE:-omni-api-engine}
     init: true
     restart: unless-stopped
     runtime: nvidia
@@ -25,12 +25,12 @@ services:
       - driver: nvidia
         device_ids: ["${OMNI_GPU_DEVICE:?select the Omni device}"]
     shm_size: 2gb
-    command: [python3, /opt/tuber-omni/model.py, serve]
+    command: [python3, /opt/omni-engine/model.py, serve]
     ports:
       - '${OMNI_ENGINE_BIND:-127.0.0.1}:${OMNI_ENGINE_PORT:-8102}:8000'
     environment:
       <<: *model
-      OMNI_DEPLOY_CONFIG: /opt/tuber-omni/configs/minicpmo-assistant.yaml
+      OMNI_DEPLOY_CONFIG: /opt/omni-engine/configs/minicpmo-assistant.yaml
       OMNI_MAX_MODEL_LEN: ${OMNI_MAX_MODEL_LEN:-8192}
       PYTORCH_ALLOC_CONF: ${OMNI_PYTORCH_ALLOC_CONF:-}
       OMNI_WORKSTATION_CAP: ${OMNI_WORKSTATION_CAP:-2}

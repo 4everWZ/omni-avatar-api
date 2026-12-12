@@ -1,4 +1,4 @@
-name: tuber-omni-infra
+name: omni-api
 
 x-model: &model
   OMNI_MODEL_ID: openbmb/MiniCPM-o-4_5-awq
@@ -7,10 +7,10 @@ x-model: &model
 services:
   model-fetch:
     profiles: [assets]
-    image: tuber-omni-engine:0.32.0-orin
+    image: ${OMNI_IMAGE:-omni-api-engine}
     pull_policy: never
     platform: linux/arm64
-    command: [python3, /opt/tuber-omni/model.py, fetch]
+    command: [python3, /opt/omni-engine/model.py, fetch]
     environment: *model
     volumes:
       - type: bind
@@ -19,7 +19,7 @@ services:
     networks: [asset-download]
 
   omni-engine:
-    image: tuber-omni-engine:0.32.0-orin
+    image: ${OMNI_IMAGE:-omni-api-engine}
     build: ./services/inference
     platform: linux/arm64
     restart: unless-stopped
@@ -27,7 +27,7 @@ services:
     runtime: nvidia
     gpus: all
     shm_size: 2gb
-    command: [python3, /opt/tuber-omni/model.py, serve]
+    command: [python3, /opt/omni-engine/model.py, serve]
     environment:
       <<: *model
       HF_HUB_OFFLINE: '1'
@@ -39,7 +39,7 @@ services:
         read_only: true
       - type: bind
         source: ./services/inference/configs/minicpmo-orin.yaml
-        target: /opt/tuber-omni/configs/minicpmo-orin.yaml
+        target: /opt/omni-engine/configs/minicpmo-orin.yaml
         read_only: true
     networks: [engine-private]
     healthcheck:
@@ -51,6 +51,7 @@ services:
 
   omni-gateway:
     build: ./services/gateway
+    image: omni-api-gateway
     restart: unless-stopped
     init: true
     ports:
@@ -82,4 +83,4 @@ networks:
   asset-download:
   shared:
     external: true
-    name: ${TUBER_OMNI_NETWORK:-tuber-omni}
+    name: ${OMNI_NETWORK:-omni-api}

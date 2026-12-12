@@ -50,7 +50,7 @@ export OMNI_TEGRA_CUDNN_DIR="$compat_root/tegra-dnn/usr/lib/aarch64-linux-gnu"
 ```sh
 python tools/compose.py --target orin-cu129 -- build omni-engine omni-gateway
 python tools/compose.py --target orin-cu129 -- run --rm --no-deps omni-engine \
-  python3 /opt/tuber-omni/cu129_runtime.py probe
+  python3 /opt/omni-engine/cu129_runtime.py probe
 python tools/compose.py --target orin-cu129 -- --profile assets run --rm model-fetch
 python tools/compose.py --target orin-cu129 -- up -d
 ```
@@ -74,11 +74,11 @@ docker build -f services/inference/docker/Dockerfile.torch-sm87-cu129 --platform
 ```sh
 docker build -f services/inference/docker/Dockerfile.torch-runtime --platform linux/arm64 \
   --build-context sm87-wheels=/path/on/nvme/torch-sm87-dist \
-  -t tuber-vllm-core:0.32.0-cu129-sm87 services/inference
-export VLLM_CORE_IMAGE=tuber-vllm-core:0.32.0-cu129-sm87
+  -t omni-api-vllm-core:cu129-sm87 services/inference
+export VLLM_CORE_IMAGE=omni-api-vllm-core:cu129-sm87
 python tools/compose.py --target orin-cu129 -- build omni-engine
 python tools/compose.py --target orin-cu129 -- run --rm --no-deps omni-engine \
-  python3 /opt/tuber-omni/cu129_runtime.py probe
+  python3 /opt/omni-engine/cu129_runtime.py probe
 ```
 
 随后依次验证音频与视觉所需的 CUDA 操作、vLLM 扩展、torchvision 和 torchaudio，再启动 MiniCPM-o。现场发现上游 vLLM 主扩展已有 SM 8.7，FlashAttention 2 只有 SM 8.0，所以两段模型注意力先使用 Triton。完整三阶段加载和接口继续按实机准入验收。

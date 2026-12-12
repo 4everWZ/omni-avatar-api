@@ -2,7 +2,7 @@
 
 ## 部署入口
 
-`python tools/compose.py -- <Docker Compose 参数>` 默认选择双卡 Qwen4 工作站（`workstation`）。`--vpn`、`--media`、`--images` 开启可选层；`--target` 选择回退组合（`workstation-qwen38` 回退 Swift-1.5 Qwen3.8 TP=2，`workstation-legacy` 回退单卡 MiniCPM-o + Qwen3.5-9B）、独立服务（llm、images、gateway、omni）或硬件／评估配置，`--env-file` 指定环境文件，`--dry-run` 查看命令。入口选项写在 `--` 之前，Docker 参数放在之后。模型目录和构建上下文以仓库根目录解析。
+`python tools/compose.py -- <Docker Compose 参数>` 默认选择双卡 TP=2 工作站（`workstation`）。`--vpn`、`--media`、`--images` 开启可选层；`--target` 选择回退组合（`workstation-legacy` 回退单卡 MiniCPM-o + Qwen3.5-9B）、独立服务（llm、images、gateway、omni）或硬件／评估配置，`--env-file` 指定环境文件，`--dry-run` 查看命令。入口选项写在 `--` 之前，Docker 参数放在之后。模型目录和构建上下文以仓库根目录解析。
 
 ## 工作站实机验证
 
@@ -16,10 +16,10 @@ python -m tools.qualification.concurrency --env .env --report tmp/llm-concurrenc
 | 工具 | 验证内容 |
 | --- | --- |
 | `qualification.inference` | Omni 8192 与 LLM 262144 模型配置、Omni 约 7.9K 多轮检索与超限 400、Responses 约 22K 历史及归属续接、JSON Schema、function 输出与夹具结果回填、增量 SSE、后台取消及独立准入；随后进行 1200 秒原生双工 与每三十秒后台请求。 |
-| `qualification.concurrency` | 四路输出区间重叠、约 28K 输入与三路短请求混跑、worker 独立续接、token 压力 429、短 Chat 准入及取消释放（默认 Qwen4 TP=2 `LLM_QWEN4_MAX_NUM_SEQS=8`、`262144` 上下文；`--target workstation-qwen38` 为 `LLM_TP2_MAX_NUM_SEQS=8`；`--target workstation-legacy` 为 `LLM_MAX_NUM_SEQS=4`）。 |
+| `qualification.concurrency` | 四路输出区间重叠、约 28K 输入与三路短请求混跑、worker 独立续接、token 压力 429、短 Chat 准入及取消释放（默认 TP=2 `LLM_TP2_MAX_NUM_SEQS=8`、`262144` 上下文；`--target workstation-legacy` 为 `LLM_MAX_NUM_SEQS=4`）。 |
 | `qualification.thinking` | 默认 CoT 完整答案、显式覆盖、思考预算、非法值、JSON Schema 和工具续接。完整答案夹具显式使用 4096 总输出额度。 |
 
-`concurrency --engine-metrics http://<引擎私网地址>:8000/metrics` 可采样实际运行序列并要求至少达到 4（当前 Qwen4 TP=2 主线与 `workstation-qwen38` 默认上限均为 8 路，legacy 单卡基线为 4 路）；采样通过引擎私网进行。
+`concurrency --engine-metrics http://<引擎私网地址>:8000/metrics` 可采样实际运行序列并要求至少达到 4（当前 TP=2 主线默认上限为 8 路，legacy 单卡基线为 4 路）；采样通过引擎私网进行。
 
 `qualification.workstation_capacity` 测两路 Chat、Chat 与双工混跑、两个原生双工会话，以及单路／四路 Qwen。
 

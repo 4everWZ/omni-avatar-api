@@ -2,7 +2,7 @@
 
 此页维护 AGX ARM64 配置与硬件核验步骤。当前主线的启动与验收见[工作站部署](workstation.md)。
 
-`deploy/compose/base.yml` 启动 MiniCPM-o 4.5 和共享推理网关。业务 Compose 可独立启动或重启。两者通过外部 Docker 网络 `tuber-omni` 相连。应用访问 `http://omni-gateway:8000`，模型引擎在独立的内部网络。网关公开 `omni-default`，首版提供 Chat Completions、Realtime 和模型列表，健康状态同时显示部署锁定的版本与上游探测结果。MediaMTX 由可选覆盖文件启动。
+`deploy/compose/base.yml` 启动 MiniCPM-o 4.5 和共享推理网关。业务 Compose 可独立启动或重启。两者通过外部 Docker 网络 `omni-api`（可通过 `OMNI_NETWORK` 覆盖）相连。应用访问 `http://omni-gateway:8000`，模型引擎在独立的内部网络。网关公开 `omni-default`，首版提供 Chat Completions、Realtime 和模型列表，健康状态同时显示部署锁定的版本与上游探测结果。MediaMTX 由可选覆盖文件启动。
 
 ## 固定基线
 
@@ -33,7 +33,7 @@ docker info --format '{{json .Runtimes}}'
 3. 创建共享网络并构建固定基础镜像，下载 checkpoint 后启动。
 
 ```sh
-docker network inspect tuber-omni >/dev/null 2>&1 || docker network create tuber-omni
+docker network inspect "${OMNI_NETWORK:-omni-api}" >/dev/null 2>&1 || docker network create "${OMNI_NETWORK:-omni-api}"
 python tools/compose.py --target orin -- --profile assets config --quiet
 python tools/compose.py --target orin -- build omni-engine omni-gateway
 python tools/compose.py --target orin -- --profile assets run --rm model-fetch
@@ -59,8 +59,8 @@ MediaMTX 用独立的播放凭据授权 WHEP。信令默认宿主回环 8889，I
 | --- | --- |
 | 网关业务使用 | `http://omni-gateway:8000/v1`，Bearer 对应应用令牌，模型 `omni-default` |
 | 网关模式控制 | `http://omni-gateway:8000/api/mode`，管理令牌应用在服务端，由直播会话切换 |
-| 节目摄取 | `rtsp://mediamtx:8554/program`，RTSP/TCP，`tuber-publisher` 与 `MEDIAMTX_PUBLISH_PASSWORD` |
-| 节目读取 | `http://mediamtx:8889/program/whep`，播放器使用 `tuber-viewer` 与 `MEDIAMTX_READ_PASSWORD` |
+| 节目摄取 | `rtsp://mediamtx:8554/program`，RTSP/TCP，`omni-publisher` 与 `MEDIAMTX_PUBLISH_PASSWORD` |
+| 节目读取 | `http://mediamtx:8889/program/whep`，播放器使用 `omni-viewer` 与 `MEDIAMTX_READ_PASSWORD` |
 
 ## 核验与回退
 
