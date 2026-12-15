@@ -7,7 +7,7 @@ import secrets
 from threading import Event
 
 from aiohttp import web
-from .model import Cancelled
+from .backends import Cancelled, ImageValidationError
 
 
 def create_app(backend, token, switch_root):
@@ -34,6 +34,8 @@ def create_app(backend, token, switch_root):
                 job.update(state='cancelled')
         except Cancelled:
             job.update(state='cancelled')
+        except ImageValidationError as exc:
+            job.update(state='failed', error=exc.code)
         except Exception:
             logging.exception('Image worker failed')
             job.update(state='failed', error='image_inference_failed')
@@ -45,16 +47,40 @@ def create_app(backend, token, switch_root):
         return web.json_response({'busy': bool(current and not current.done()),
                                   'id': job.get('id'), 'free_bytes': backend.free_memory()})
 
+    async def capabilities(request):
+        if hasattr(backend, 'capabilities'):
+            return web.json_response(backend.capabilities())
+        return web.json_response({'adapters': []})
+
     async def prepare(request):
         nonlocal current
         identifier = request.match_info['id']
-        payload = await request.json()
         if not re.fullmatch('[a-f0-9]{32}', identifier):
             raise web.HTTPBadRequest()
+        try:
+            payload = await request.json()
+        except (ValueError, UnicodeError):
+            return web.json_response(
+                {'error': {'code': 'invalid_image_request', 'message': 'Expected JSON object'}},
+                status=400,
+            )
+        if not isinstance(payload, dict):
+            return web.json_response(
+                {'error': {'code': 'invalid_image_request', 'message': 'Payload must be a JSON object'}},
+                status=400,
+            )
         if job.get('id') == identifier:
             return web.json_response({'state': job['state']}, status=202)
         if current and not current.done():
             raise web.HTTPConflict(reason='Image worker busy')
+        if hasattr(backend, 'validate_request'):
+            try:
+                backend.validate_request(payload)
+            except ImageValidationError as exc:
+                return web.json_response(
+                    {'error': {'code': exc.code, 'message': exc.message}},
+                    status=400,
+                )
         job.clear()
         job.update(id=identifier, state='preparing', cancel=Event())
         current = asyncio.create_task(run(backend.prepare, payload, next_state='prepared',
@@ -99,6 +125,7 @@ def create_app(backend, token, switch_root):
     app = web.Application(client_max_size=6 * 1024 * 1024, middlewares=[authenticate])
     app.on_cleanup.append(close)
     app.add_routes([web.get('/livez', livez), web.get('/state', state),
+                    web.get('/capabilities', capabilities),
                     web.put('/prepare/{id}', prepare),
                     web.put('/render/{id}', render), web.get('/render/{id}', detail),
                     web.post('/render/{id}/cancel', detail)])

@@ -431,6 +431,7 @@ def create_app(config=None, text_config=None, *, image_factory=None, asr_factory
         images = image_factory(text_app['gateway'] if text_config is not None else None)
         app.cleanup_ctx.append(images.lifecycle)
         app.add_routes([
+            web.get('/v1/images/capabilities', images.capabilities),
             web.post('/v1/images/jobs', images.submit),
             web.get('/v1/images/jobs/{id}', images.detail),
             web.get('/v1/images/jobs/{id}/result', images.detail),

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import os
 import tempfile
 import unittest
@@ -7,22 +8,73 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from aiohttp import ClientError
 from aiohttp.test_utils import TestClient, TestServer
 
 from services.gateway.admission import Busy
 from services.gateway.app import create_app
 from services.gateway.config import Config
-from services.gateway.image_jobs import ImageJobs
+from services.gateway.image_jobs import ImageJobs, ImageQueue
 
 
 class FixtureJobs(ImageJobs):
     engine_phase = 'awake'
     run_phase = 'idle'
     broken_wake = False
+    broken_capabilities = False
 
     def __init__(self, text, root):
         super().__init__(text, root, root, 'http://worker', 'worker', 'engine', 1)
         self.calls = []
+        self.last_prepare_payload = None
+        self.capabilities_payload = {
+            'backend': 'flux2_klein',
+            'base_model': 'black-forest-labs/FLUX.2-klein-4B',
+            'revision': 'rev-1',
+            'default_size': '1024x1024',
+            'supported_sizes': ['1024x1024', '1344x768', '768x1344', '896x1152', '1152x896'],
+            'supports_reference_image': True,
+            'max_adapters': 2,
+            'scale_range': {'min_exclusive': 0.0, 'max': 1.5},
+            'adapters': [
+                {
+                    'id': 'style-a',
+                    'base_model': 'black-forest-labs/FLUX.2-klein-4B',
+                    'weights_file': 'weights.safetensors',
+                    'revision': hashlib.sha256(b'a').hexdigest(),
+                    'default_scale': 0.85,
+                    'supports_reference_image': True,
+                    'trigger_words': ['token-a'],
+                    'recommended_sizes': ['1024x1024'],
+                    'notes': '',
+                    'compatible': True,
+                },
+                {
+                    'id': 'style-b',
+                    'base_model': 'black-forest-labs/FLUX.2-klein-4B',
+                    'weights_file': 'weights.safetensors',
+                    'revision': hashlib.sha256(b'b').hexdigest(),
+                    'default_scale': 1.0,
+                    'supports_reference_image': False,
+                    'trigger_words': [],
+                    'recommended_sizes': [],
+                    'notes': '',
+                    'compatible': True,
+                },
+                {
+                    'id': 'style-incompatible',
+                    'base_model': 'other/base-model',
+                    'weights_file': 'weights.safetensors',
+                    'revision': hashlib.sha256(b'c').hexdigest(),
+                    'default_scale': 1.0,
+                    'supports_reference_image': True,
+                    'trigger_words': [],
+                    'recommended_sizes': [],
+                    'notes': '',
+                    'compatible': False,
+                },
+            ],
+        }
 
     async def llm(self, action):
         self.calls.append(action)
@@ -33,19 +85,44 @@ class FixtureJobs(ImageJobs):
         return self.engine_phase
 
     async def worker(self, method, path, **options):
+        if path == '/capabilities':
+            if self.broken_capabilities:
+                raise ClientError('worker unreachable')
+            return self.capabilities_payload
         if path == '/state':
             return {'busy': self.run_phase == 'running', 'id': getattr(self, 'worker_id', None),
                     'free_bytes': 4_000_000 if self.engine_phase == 'weights_offloaded' else 0}
         if method == 'PUT' and path.startswith('/prepare/'):
             self.worker_id = path.rsplit('/', 1)[1]
+            self.last_prepare_payload = options.get('json')
             self.run_phase = 'prepared'
         elif method == 'PUT':
             self.worker_id = path.rsplit('/', 1)[1]
             self.run_phase = 'running'
         if path.endswith('/cancel'):
             self.run_phase = 'cancelled'
-        return {'state': self.run_phase, 'output': {'png': base64.b64encode(b'test pixels').decode(),
-                'timing': {'inference': .02}, 'worker_peak_reserved_bytes': 42}}
+        adapters_by_id = {a['id']: a for a in self.capabilities_payload.get('adapters', [])}
+        payload = self.last_prepare_payload or {}
+        adapters_used = [
+            {
+                'id': item['id'],
+                'scale': item['scale'],
+                'revision': adapters_by_id[item['id']]['revision'],
+            }
+            for item in payload.get('adapters', [])
+            if item['id'] in adapters_by_id
+        ]
+        return {
+            'state': self.run_phase,
+            'output': {
+                'png': base64.b64encode(b'test pixels').decode(),
+                'width': payload.get('width', 1024),
+                'height': payload.get('height', 1024),
+                'adapters_used': adapters_used,
+                'timing': {'inference': .02},
+                'worker_peak_reserved_bytes': 42,
+            },
+        }
 
 
 class ImageJobTests(unittest.IsolatedAsyncioTestCase):
@@ -71,9 +148,9 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             while not predicate():
                 await asyncio.sleep(.005)
 
-    async def submit(self):
-        async with await self.client.post('/v1/images/jobs', headers=self.auth,
-                                         json={'prompt': 'anime portrait', 'seed': 7}) as reply:
+    async def submit(self, payload=None):
+        body = {'prompt': 'anime portrait', 'seed': 7} if payload is None else payload
+        async with await self.client.post('/v1/images/jobs', headers=self.auth, json=body) as reply:
             self.assertEqual(reply.status, 202)
             return reply.headers['Location']
 
@@ -98,6 +175,8 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             data = await reply.json()
             self.assertEqual(data['state'], 'completed')
             self.assertEqual(data['gpu_release'], 'weights_and_kv')
+            self.assertEqual((data['width'], data['height']), (1024, 1024))
+            self.assertEqual(data['adapters_used'], [])
         async with await self.client.get(data['result_url'], headers=self.auth) as reply:
             self.assertEqual(await reply.read(), b'test pixels')
         async with await self.client.get(data['result_url'], headers={'Authorization': 'Bearer other'}) as reply:
@@ -142,8 +221,83 @@ class ImageJobTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data['state'], 'completed')
             self.assertEqual(data['gpu_release'], 'weights_and_kv')
 
+    async def test_capabilities_endpoint_auth_and_unavailable_fallback(self):
+        async with await self.client.get('/v1/images/capabilities') as reply:
+            self.assertEqual(reply.status, 401)
+        async with await self.client.get('/v1/images/capabilities', headers=self.auth) as reply:
+            self.assertEqual(reply.status, 200)
+            caps = await reply.json()
+            self.assertEqual(caps['backend'], 'flux2_klein')
+            self.assertEqual(len(caps['adapters']), 3)
+        self.jobs.broken_capabilities = True
+        async with await self.client.get('/v1/images/capabilities', headers=self.auth) as reply:
+            self.assertEqual(reply.status, 503)
+            self.assertEqual((await reply.json())['error']['code'], 'image_worker_unavailable')
+
+    async def test_multisize_and_adapters_submit_and_receipt(self):
+        path = await self.submit({
+            'prompt': 'wide scene',
+            'seed': 11,
+            'width': 1344,
+            'height': 768,
+            'adapters': [{'id': 'style-a'}, {'id': 'style-b', 'scale': 1.25}],
+        })
+        await self.until(lambda: self.jobs.run_phase == 'running')
+        self.assertEqual(self.jobs.last_prepare_payload['width'], 1344)
+        self.assertEqual(self.jobs.last_prepare_payload['height'], 768)
+        self.assertEqual(self.jobs.last_prepare_payload['adapters'], [
+            {'id': 'style-a', 'scale': 0.85},
+            {'id': 'style-b', 'scale': 1.25},
+        ])
+        self.jobs.run_phase = 'completed'
+        await self.until(lambda: self.jobs.active is None)
+        async with await self.client.get(path, headers=self.auth) as reply:
+            data = await reply.json()
+            self.assertEqual(data['state'], 'completed')
+            self.assertEqual((data['width'], data['height']), (1344, 768))
+            self.assertEqual(data['adapters_used'], [
+                {'id': 'style-a', 'scale': 0.85, 'revision': hashlib.sha256(b'a').hexdigest()},
+                {'id': 'style-b', 'scale': 1.25, 'revision': hashlib.sha256(b'b').hexdigest()},
+            ])
+
+    async def test_submit_rejects_invalid_sizes_and_adapters(self):
+        cases = [
+            ({'prompt': 'test', 'width': 512, 'height': 512}, 400, 'invalid_image_request'),
+            ({'prompt': 'test', 'width': 1024}, 400, 'invalid_image_request'),
+            ({'prompt': 'test', 'adapters': [{'id': 'unknown'}]}, 400, 'invalid_image_adapter'),
+            ({'prompt': 'test', 'adapters': [{'id': 'style-incompatible'}]}, 400, 'incompatible_image_adapter'),
+            ({'prompt': 'test', 'reference_image_base64': 'AAAA', 'adapters': [{'id': 'style-b'}]},
+             400, 'incompatible_image_adapter'),
+            ({'prompt': 'test', 'adapters': [{'id': 'style-a', 'scale': 0.0}]}, 400, 'invalid_image_adapter'),
+            ({'prompt': 'test', 'adapters': [{'id': 'style-a', 'scale': 1.6}]}, 400, 'invalid_image_adapter'),
+            ({'prompt': 'test', 'adapters': [{'id': 'style-a', 'scale': True}]}, 400, 'invalid_image_adapter'),
+            ({'prompt': 'test', 'adapters': [{'id': 'style-a'}, {'id': 'style-a'}]}, 400, 'invalid_image_adapter'),
+            ({'prompt': 'test', 'adapters': [{'id': 'style-a'}, {'id': 'style-b'}, {'id': 'style-c'}]},
+             400, 'invalid_image_adapter'),
+        ]
+        for body, status, code in cases:
+            with self.subTest(body=body):
+                async with await self.client.post('/v1/images/jobs', headers=self.auth, json=body) as reply:
+                    self.assertEqual(reply.status, status)
+                    self.assertEqual((await reply.json())['error']['code'], code)
+
+        self.jobs.broken_capabilities = True
+        async with await self.client.post('/v1/images/jobs', headers=self.auth, json={
+            'prompt': 'test', 'adapters': [{'id': 'style-a'}],
+        }) as reply:
+            self.assertEqual(reply.status, 503)
+            self.assertEqual((await reply.json())['error']['code'], 'image_worker_unavailable')
+
 
 class ImageJobsEnvTests(unittest.TestCase):
+    def test_legacy_job_view_defaults(self):
+        legacy = {'id': 'abc', 'owner': 'secret', 'state': 'completed', 'seed': 7, 'created_at': 1.0}
+        view = ImageQueue.view(legacy)
+        self.assertNotIn('owner', view)
+        self.assertEqual((view['width'], view['height']), (1024, 1024))
+        self.assertEqual(view['adapters_used'], [])
+        self.assertEqual(view['result_url'], '/v1/images/jobs/abc/result')
+
     def test_from_env_allows_zero_or_empty_kv_bytes_and_sleep_strategy(self):
         text = SimpleNamespace(config=Config('http://text', 'text', 'pin', ('client',), 'admin'))
         base_env = {

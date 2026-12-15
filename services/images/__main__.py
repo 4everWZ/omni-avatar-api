@@ -2,7 +2,7 @@ import os
 import sys
 from pathlib import Path
 
-from .model import MODEL, REVISION, Klein
+from .backends import MODEL, REVISION, create_backend
 
 
 def main():
@@ -17,10 +17,10 @@ def main():
     from .app import create_app
     dedicated = os.environ.get('OMNI_IMAGE_PLACEMENT') == 'dedicated'
     switch_root = None if dedicated else os.environ['OMNI_GPU_SWITCH_ROOT']
-    model = Klein(path, int(os.environ.get('OMNI_IMAGE_STEPS', '4')))
-    if os.environ.get('OMNI_IMAGE_PRELOAD_CPU') == '1':
-        model.warm_cpu()
-    web.run_app(create_app(model, os.environ['OMNI_IMAGE_INTERNAL_TOKEN'],
+    backend = create_backend(model_path=path)
+    if os.environ.get('OMNI_IMAGE_PRELOAD_CPU') == '1' and hasattr(backend, 'warm_cpu'):
+        backend.warm_cpu()
+    web.run_app(create_app(backend, os.environ['OMNI_IMAGE_INTERNAL_TOKEN'],
                            switch_root),
                 host='0.0.0.0', port=8000, handler_cancellation=False, access_log=None)
 

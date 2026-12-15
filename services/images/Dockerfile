@@ -8,6 +8,7 @@ RUN env -u UV_CONSTRAINT -u UV_OVERRIDE uv --no-config pip install --python /opt
 WORKDIR /srv
 RUN install -d -o 10001 -g 10001 /run/omni-gpu
 COPY *.py /srv/images/
+COPY backends/*.py /srv/images/backends/
 USER 10001:10001
 ENV HOME=/tmp
 ENTRYPOINT ["python3", "-u", "-m", "images"]

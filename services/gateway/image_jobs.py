@@ -5,6 +5,7 @@ import binascii
 from collections import deque
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import secrets
@@ -18,6 +19,10 @@ MAX_QUEUE = 8
 MAX_RECORDS = 256
 RETENTION = 24 * 3600
 QUEUE_TIMEOUT = 1200
+DEFAULT_SUPPORTED_SIZES = ('1024x1024', '1344x768', '768x1344', '896x1152', '1152x896')
+MAX_ADAPTERS = 2
+MAX_ADAPTER_SCALE = 1.5
+CAPABILITIES_TIMEOUT = 5.0
 
 
 class Cancelled(Exception):
@@ -55,13 +60,46 @@ class ImageQueue:
     @staticmethod
     def view(job):
         result = {key: value for key, value in job.items() if key != 'owner'}
+        result.setdefault('width', 1024)
+        result.setdefault('height', 1024)
+        result.setdefault('adapters_used', [])
         if job['state'] == 'completed':
             result['result_url'] = f"/v1/images/jobs/{job['id']}/result"
         return result
 
+    async def fetch_capabilities(self):
+        return await self.worker(
+            'GET',
+            '/capabilities',
+            timeout=ClientTimeout(total=min(CAPABILITIES_TIMEOUT, self.timeout), connect=3),
+        )
+
+    async def capabilities(self, request):
+        try:
+            caps = await self.fetch_capabilities()
+        except IO_ERRORS:
+            return web.json_response(
+                {'error': {'code': 'image_worker_unavailable',
+                           'message': 'Image worker capabilities are unavailable.'}},
+                status=503,
+            )
+        if not isinstance(caps, dict):
+            return web.json_response(
+                {'error': {'code': 'image_worker_unavailable',
+                           'message': 'Image worker returned invalid capabilities.'}},
+                status=503,
+            )
+        return web.json_response(caps, headers={'Cache-Control': 'no-store'})
+
+    @staticmethod
+    def _error(status, code, message):
+        return web.json_response({'error': {'code': code, 'message': message}}, status=status)
+
     async def submit(self, request):
         try:
             body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError()
             prompt = body['prompt']
             seed = body.get('seed', secrets.randbits(32))
             reference = body.get('reference_image_base64')
@@ -71,19 +109,139 @@ class ImageQueue:
             if reference is not None and (not isinstance(reference, str) or not reference
                     or len(reference) > 5592408 or len(base64.b64decode(reference, validate=True)) > 4194304):
                 raise ValueError()
+            raw_width = body.get('width')
+            raw_height = body.get('height')
+            if raw_width is None and raw_height is None:
+                width, height = 1024, 1024
+            elif raw_width is None or raw_height is None or type(raw_width) is not int or type(raw_height) is not int:
+                raise ValueError()
+            else:
+                width, height = raw_width, raw_height
         except (TypeError, KeyError, ValueError, binascii.Error):
-            return web.json_response({'error': {'code': 'invalid_image_request'}}, status=400)
+            return self._error(400, 'invalid_image_request', 'Invalid image generation request.')
+
+        raw_adapters = body.get('adapters')
+        if raw_adapters is None:
+            raw_adapters = []
+        if not isinstance(raw_adapters, list):
+            return self._error(400, 'invalid_image_adapter', 'adapters must be a list.')
+        if len(raw_adapters) > MAX_ADAPTERS:
+            return self._error(400, 'invalid_image_adapter', f'At most {MAX_ADAPTERS} adapters are supported.')
+
+        seen_ids = set()
+        parsed_adapters = []
+        for item in raw_adapters:
+            if not isinstance(item, dict):
+                return self._error(400, 'invalid_image_adapter', 'Each adapter entry must be an object.')
+            adapter_id = item.get('id')
+            if not isinstance(adapter_id, str) or not adapter_id.strip():
+                return self._error(400, 'invalid_image_adapter', 'Adapter id must be a non-empty string.')
+            if adapter_id in seen_ids:
+                return self._error(400, 'invalid_image_adapter', f'Duplicate adapter {adapter_id!r}.')
+            seen_ids.add(adapter_id)
+            raw_scale = item.get('scale')
+            if raw_scale is not None:
+                if not isinstance(raw_scale, (int, float)) or type(raw_scale) is bool:
+                    return self._error(400, 'invalid_image_adapter', f'Invalid scale for adapter {adapter_id!r}.')
+                scale = float(raw_scale)
+                if not math.isfinite(scale) or not (0.0 < scale <= MAX_ADAPTER_SCALE):
+                    return self._error(
+                        400,
+                        'invalid_image_adapter',
+                        f'Adapter scale must be in (0.0, {MAX_ADAPTER_SCALE}].',
+                    )
+            else:
+                scale = None
+            parsed_adapters.append((adapter_id, scale))
+
+        caps = None
+        normalized_adapters = []
+        if parsed_adapters:
+            try:
+                caps = await self.fetch_capabilities()
+            except IO_ERRORS:
+                return self._error(503, 'image_worker_unavailable', 'Image worker capabilities are unavailable.')
+            if not isinstance(caps, dict):
+                return self._error(503, 'image_worker_unavailable', 'Image worker returned invalid capabilities.')
+            cap_max = caps.get('max_adapters', MAX_ADAPTERS)
+            if isinstance(cap_max, int) and len(parsed_adapters) > cap_max:
+                return self._error(400, 'invalid_image_adapter', f'At most {cap_max} adapters are supported.')
+            raw_cap_adapters = caps.get('adapters')
+            if not isinstance(raw_cap_adapters, list):
+                raw_cap_adapters = []
+            adapter_map = {
+                entry['id']: entry
+                for entry in raw_cap_adapters
+                if isinstance(entry, dict) and isinstance(entry.get('id'), str)
+            }
+            for adapter_id, scale in parsed_adapters:
+                entry = adapter_map.get(adapter_id)
+                if entry is None:
+                    return self._error(400, 'invalid_image_adapter', f'Unknown adapter {adapter_id!r}.')
+                if not entry.get('compatible', True):
+                    return self._error(
+                        400,
+                        'incompatible_image_adapter',
+                        f'Adapter {adapter_id!r} is incompatible with the active image backend.',
+                    )
+                if reference is not None and not entry.get('supports_reference_image', True):
+                    return self._error(
+                        400,
+                        'incompatible_image_adapter',
+                        f'Adapter {adapter_id!r} does not support reference images.',
+                    )
+                resolved_scale = scale if scale is not None else float(entry.get('default_scale', 1.0))
+                if not math.isfinite(resolved_scale) or not (0.0 < resolved_scale <= MAX_ADAPTER_SCALE):
+                    return self._error(
+                        400,
+                        'invalid_image_adapter',
+                        f'Adapter scale must be in (0.0, {MAX_ADAPTER_SCALE}].',
+                    )
+                normalized_adapters.append({'id': adapter_id, 'scale': resolved_scale})
+
+        size_key = f'{width}x{height}'
+        if caps is not None and isinstance(caps.get('supported_sizes'), list):
+            allowed_sizes = set(caps['supported_sizes'])
+        elif size_key not in DEFAULT_SUPPORTED_SIZES:
+            try:
+                probed = await self.fetch_capabilities()
+            except IO_ERRORS:
+                probed = None
+            if isinstance(probed, dict) and isinstance(probed.get('supported_sizes'), list):
+                allowed_sizes = set(probed['supported_sizes'])
+            else:
+                allowed_sizes = set(DEFAULT_SUPPORTED_SIZES)
+        else:
+            allowed_sizes = set(DEFAULT_SUPPORTED_SIZES)
+        if size_key not in allowed_sizes:
+            return self._error(400, 'invalid_image_request', f'Unsupported image size {size_key}.')
+
         self.prune()
         if len(self.queue) >= MAX_QUEUE or len(self.jobs) >= MAX_RECORDS:
             return web.json_response({'error': {'code': 'image_queue_full'}}, status=429,
                                      headers={'Retry-After': '1'})
         identifier = secrets.token_hex(16)
-        job = {'id': identifier, 'owner': request['owner'], 'state': 'queued',
-               'seed': seed, 'created_at': time()}
+        job = {
+            'id': identifier,
+            'owner': request['owner'],
+            'state': 'queued',
+            'seed': seed,
+            'width': width,
+            'height': height,
+            'adapters_used': [],
+            'created_at': time(),
+        }
         self.save(job)
         self.jobs[identifier] = job
         self.cancelled[identifier] = asyncio.Event()
-        self.queue.append((job, {'prompt': prompt, 'seed': seed, 'reference_image_base64': reference}))
+        self.queue.append((job, {
+            'prompt': prompt,
+            'seed': seed,
+            'reference_image_base64': reference,
+            'width': width,
+            'height': height,
+            'adapters': normalized_adapters,
+        }))
         self.changed.set()
         return web.json_response(self.view(job), status=202, headers={'Location': f'/v1/images/jobs/{identifier}'})
 
@@ -303,6 +461,9 @@ class ImageJobs(ImageQueue):
                 self.atomic(self.root / (identifier + '.png'), base64.b64decode(output['png'], validate=True))
                 timing.update(output['timing'])
                 result['worker_peak_reserved_bytes'] = output['worker_peak_reserved_bytes']
+                result['width'] = output.get('width', job.get('width', 1024))
+                result['height'] = output.get('height', job.get('height', 1024))
+                result['adapters_used'] = output.get('adapters_used', payload.get('adapters', []))
             result.update(state=rendered['state'])
             if 'error' in rendered:
                 result['error'] = rendered['error']
@@ -380,8 +541,14 @@ class DedicatedImageJobs(ImageQueue):
             if rendered['state'] == 'completed':
                 output = rendered['output']
                 self.atomic(self.root / (identifier + '.png'), base64.b64decode(output['png'], validate=True))
-                result = {'state': 'completed', 'timing': output['timing'],
-                          'worker_peak_reserved_bytes': output['worker_peak_reserved_bytes']}
+                result = {
+                    'state': 'completed',
+                    'timing': output['timing'],
+                    'worker_peak_reserved_bytes': output['worker_peak_reserved_bytes'],
+                    'width': output.get('width', job.get('width', 1024)),
+                    'height': output.get('height', job.get('height', 1024)),
+                    'adapters_used': output.get('adapters_used', payload.get('adapters', [])),
+                }
             else:
                 result['error'] = rendered.get('error', 'image_inference_failed')
         except Cancelled:
