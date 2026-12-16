@@ -155,9 +155,9 @@ evaluations/              Shared fixtures and retained real-device evidence
 
 See [development](docs/development.md) for dependency-isolated tests and [tools](tools/README.md) for real-device qualification commands (and [workstation acceptance](docs/plans/workstation-acceptance.md) for remaining 262K/audio checks).
 
-Independent downstream applications consuming these APIs:
-- [Tuber_Studio](https://github.com/4everWZ/Tuber_Studio) — Self-hosted AI creative partner & VTuber workbench
-- [AquaAvatar](https://github.com/4everWZ/AquaAvatar) — Lightweight Tauri 2 Windows multi-pet host & embeddable WebGL 2.5D avatar engine
+Sister projects in the same ecosystem:
+- [Tuber_Studio](https://github.com/4everWZ/Tuber_Studio) — Self-hosted AI creative partner & VTuber workbench (consumes these APIs)
+- [AquaAvatar](https://github.com/4everWZ/AquaAvatar) — Lightweight Tauri 2 Windows multi-pet host & embeddable WebGL 2.5D avatar engine (uses its own Jetson edge runtime; shares its avatar runtime with `Tuber_Studio`)
 
 ## Documentation
 

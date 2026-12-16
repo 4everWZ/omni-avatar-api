@@ -148,13 +148,13 @@ evaluations/              共享测试输入和保留的实机证据
 
 `data/`、`runtime/`、`tmp/` 和 `.env` 为本地忽略内容。
 
-## 开发、验证与上游应用
+## 开发、验证与姊妹项目
 
 依赖隔离测试与实机验收见[开发指南](docs/development.md)、[工具说明](tools/README.md)与[后续验收计划](docs/plans/workstation-acceptance.md)。
 
-独立调用本推理网关生态的姊妹开源项目：
-- [Tuber_Studio](https://github.com/4everWZ/Tuber_Studio) — 自部署 AI 创作搭档与虚拟直播工作台
-- [AquaAvatar](https://github.com/4everWZ/AquaAvatar) — 轻量 Tauri 2 多桌宠宿主与可嵌入 WebGL 2.5D 角色引擎
+同生态下的姊妹开源项目：
+- [Tuber_Studio](https://github.com/4everWZ/Tuber_Studio) — 自部署 AI 创作搭档与虚拟直播工作台（通过标准 API 调用本网关）
+- [AquaAvatar](https://github.com/4everWZ/AquaAvatar) — 轻量 Tauri 2 多桌宠宿主与可嵌入 WebGL 2.5D 角色引擎（独立使用 Jetson 边缘推理，并与 `Tuber_Studio` 共享角色运行时）
 
 ## 文档
 
